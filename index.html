@@ -70,12 +70,12 @@ const Menu = (p) => <Icon {...p}><path d="M4 6h16M4 12h16M4 18h16" /></Icon>;
 const CLAVE_JEFE = "asistencia2026";
 
 const TURNOS = [
-  { key: "T1", label: "T1", Icon: Sun },
-  { key: "T2", label: "T2", Icon: Clock },
-  { key: "T3", label: "T3", Icon: Moon },
+  { key: "T1", label: "T1", nombre: "Día", Icon: Sun },
+  { key: "T2", label: "T2", nombre: "Tarde", Icon: Clock },
+  { key: "T3", label: "T3", nombre: "Noche", Icon: Moon },
 ];
 
-const AREAS = ["Lavado", "Selección", "Envasado"];
+const AREAS = ["Lavado", "Selección", "Envasado", "Túnel Cámara"];
 
 // Líneas de proceso. `area` es el área a la que pertenece cada línea (se usa para
 // completar el área automáticamente al asignar una línea). Las líneas sin área
@@ -87,7 +87,7 @@ const LINEAS = [
   { key: "Línea 4", area: "Selección" },
   { key: "Línea 5", area: "Selección" },
   { key: "Armado de Material", area: "Selección" },
-  { key: "Túnel Cámara", area: null },
+  { key: "Túnel Cámara", area: "Túnel Cámara" },
   { key: "Lavado de Bandejas", area: "Lavado" },
   { key: "Envasado", area: "Envasado" },
   { key: "Línea Lavado de Arándanos", area: "Selección" },
@@ -96,6 +96,26 @@ const areaDeLinea = (linea) => LINEAS.find(l => l.key === linea)?.area || null;
 
 // Responsable (supervisor) de cada turno.
 const RESPONSABLES_TURNO = { T1: "Sergio Chavez", T2: "Maximiliano Vergara", T3: "Victor Cedeño" };
+// Etiqueta del turno asociada a su supervisor: "T1 - Día - Sergio Chavez".
+// El responsable de cada turno se calcula con los datos actuales: quien hoy está en ese turno con cargo
+// "Supervisor Producción", más los responsables de la lista de arriba que estén ahora en ese turno.
+function responsablesDeTurno(turno, colaboradores) {
+  const activos = (colaboradores || []).filter(c => c.turnoActual === turno && !ESTADOS_INACTIVOS.includes(c.estadoJefe));
+  const res = [];
+  const agregar = (c) => { if (c && !res.some(x => String(x.id) === String(c.id))) res.push(c); };
+  const nombreLista = RESPONSABLES_TURNO[turno];
+  const delaLista = nombreLista ? buscarResponsable(nombreLista, activos) : null;
+  agregar(delaLista);
+  activos.filter(c => c.rol === "Supervisor Producción").forEach(agregar);
+  Object.values(RESPONSABLES_TURNO).forEach(n => { const c = buscarResponsable(n, activos); if (c && normTexto(nombreCompleto(c)).includes(normTexto(n).split(/\s+/)[0])) agregar(c); });
+  return res;
+}
+const nombreCorto = (c) => `${c.nombre || ""} ${c.apellidoPaterno || ""}`.trim();
+function textoResponsables(turno, colaboradores) {
+  const r = responsablesDeTurno(turno, colaboradores);
+  return r.length ? r.map(nombreCorto).join(" / ") : "Sin supervisor";
+}
+const etiquetaTurno = (t, colaboradores) => `${t.label} - ${t.nombre} - ${textoResponsables(t.key, colaboradores)}`;
 
 // Dotación requerida por línea y cargo (personas por día en cada turno).
 const DOTACION_REQUERIDA = [
@@ -207,12 +227,15 @@ const OPCIONES_JEFE = [
 
 const ESTADOS_INACTIVOS = ["prohibido", "desvinculado_plazo_fijo", "desvinculado_temporada", "volver_a_llamar"];
 
+// Cargos que siempre pertenecen a la sección "Jefaturas", sin importar la línea que tengan asignada.
+const ROLES_JEFATURA = ["Supervisor Producción", "Supervisor Gestión", "Encargado de Materiales"];
+// "Control Información SAP" es lo mismo que "Estadístico".
+const ROLES_ANTIGUOS = { "control informacion sap": "Estadístico" };
 const ROLES = [
   "Movilizador",
   "Operario de Packing",
   "Operador de Máquina",
   "Jefe de Línea",
-  "Control Información SAP",
   "Supervisor Producción",
   "Supervisor Gestión",
   "Tunelero",
@@ -260,7 +283,7 @@ const COLABORADORES_DEFAULT = [
   { id: 7, rut: "77777777-7", nombre: "Rodrigo", apellidoPaterno: "Silva", apellidoMaterno: "", area: "Envasado", rol: "Operario de Packing", turnoActual: "T2", estadoJefe: "desvinculado_temporada", casillero: "C-07" },
   { id: 8, rut: "88888888-8", nombre: "María", apellidoPaterno: "Contreras", apellidoMaterno: "", area: "Selección", rol: "Movilizador", turnoActual: "T1", estadoJefe: "activo", casillero: "C-08" },
   { id: 9, rut: "99999999-9", nombre: "Felipe", apellidoPaterno: "Morales", apellidoMaterno: "", area: "Lavado", rol: "Operador de Máquina", turnoActual: "T3", estadoJefe: "observado", casillero: "C-09" },
-  { id: 10, rut: "10101010-1", nombre: "Sandra", apellidoPaterno: "Pérez", apellidoMaterno: "", area: "Envasado", rol: "Control Información SAP", turnoActual: "T1", estadoJefe: "activo", casillero: "C-10" },
+  { id: 10, rut: "10101010-1", nombre: "Sandra", apellidoPaterno: "Pérez", apellidoMaterno: "", area: "Envasado", rol: "Estadístico", turnoActual: "T1", estadoJefe: "activo", casillero: "C-10" },
 ];
 
 // ---------------------------------------------------------------------------
@@ -307,7 +330,7 @@ function normalizarRolImportado(cargoRaw) {
   if (v.includes("TUNELERO")) return "Tunelero";
   if (v.includes("MAQUINA") || v.includes("MÁQUINA")) return "Operador de Máquina";
   if (v.includes("JEFE") && v.includes("LINEA")) return "Jefe de Línea";
-  if (v.includes("SAP")) return "Control Información SAP";
+  if (v.includes("SAP")) return "Estadístico";
   if (v.includes("SUPERVISOR") && (v.includes("GESTION") || v.includes("GESTIÓN"))) return "Supervisor Gestión";
   if (v.includes("SUPERVISOR")) return "Supervisor Producción";
   // Si ya viene exactamente en la lista válida, se respeta tal cual.
@@ -955,15 +978,15 @@ function TablaMensual({ colaboradores, registros, turnoSel, setTurnoSel, areaFil
             <button onClick={() => cambiarMes(1)} className="p-1 rounded-lg hover:bg-slate-100"><ChevronRight size={15} className="text-slate-500" /></button>
           </div>
 
-          <div className="flex bg-white border border-slate-200 rounded-xl p-1 gap-1">
+          <div className="flex flex-wrap bg-white border border-slate-200 rounded-xl p-1 gap-1">
             {TURNOS.map(t => (
               <button
                 key={t.key}
                 onClick={() => setTurnoSel(t.key)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition whitespace-nowrap
                   ${turnoSel === t.key ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-100"}`}
               >
-                <t.Icon size={14} /> {t.label}
+                <t.Icon size={14} /> {etiquetaTurno(t, colaboradores)}
               </button>
             ))}
           </div>
@@ -1078,7 +1101,7 @@ function TablaMensual({ colaboradores, registros, turnoSel, setTurnoSel, areaFil
 function PantallaAsistencia({
   colaboradores, registros, estadoLocal, setEstadoLocal, turnoSel, setTurnoSel,
   fechaSel, setFechaSel, areaFiltro, setAreaFiltro, onGuardar, onGuardarPersona, guardando,
-  modoJefe, claveTurno,
+  modoJefe, claveTurno, programacion,
 }) {
   const [filaAbierta, setFilaAbierta] = useState(null);
   const [busqueda, setBusqueda] = useState("");
@@ -1170,6 +1193,15 @@ function PantallaAsistencia({
     XLSX.writeFile(libro, `asistencia_${fechaExcel}.xlsx`);
   }
 
+  // Quién tenía programado el día libre en la fecha elegida (según los turnos guardados).
+  const libresHoy = useMemo(() => {
+    const set = new Set();
+    const lunes = lunesDe(fechaSel);
+    const idx = (fechaDeISO(fechaSel).getDay() + 6) % 7;
+    (programacion || []).forEach(r => { if (r.turno === turnoSel && r.semana === lunes && String(r.dias || "")[idx] === "L") set.add(String(r.colabId)); });
+    return set;
+  }, [programacion, turnoSel, fechaSel]);
+  const alertasLibreDia = visibles.filter(c => libresHoy.has(String(c.id)) && estadoLocal[c.id]?.estado === "A");
   const resumen = ESTADOS_ASIST.map(e => ({
     ...e,
     count: visibles.filter(c => estadoLocal[c.id]?.estado === e.key).length,
@@ -1203,15 +1235,15 @@ function PantallaAsistencia({
             <span className="text-xs text-slate-400 capitalize border-l border-slate-200 pl-2">{fmtHoy()}</span>
           </div>
 
-          <div className="flex bg-white border border-slate-200 rounded-xl p-1 gap-1">
+          <div className="flex flex-wrap bg-white border border-slate-200 rounded-xl p-1 gap-1">
             {TURNOS.map(t => (
               <button
                 key={t.key}
                 onClick={() => setTurnoSel(t.key)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition whitespace-nowrap
                   ${turnoSel === t.key ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-100"}`}
               >
-                <t.Icon size={14} /> {t.label}
+                <t.Icon size={14} /> {etiquetaTurno(t, colaboradores)}
               </button>
             ))}
           </div>
@@ -1248,6 +1280,13 @@ function PantallaAsistencia({
           Guardar asistencia del turno
         </button>
       </div>
+
+      {alertasLibreDia.length > 0 && (
+        <div className="rounded-xl bg-orange-50 border border-orange-200 px-4 py-3 text-xs text-orange-900">
+          <p className="font-semibold flex items-center gap-2"><AlertTriangle size={14} /> {alertasLibreDia.length} persona(s) marcada(s) como asistió en su día libre</p>
+          <p className="mt-1">{alertasLibreDia.map(nombreCompleto).join(" · ")}</p>
+        </div>
+      )}
 
       {modoJefe && (
         <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 bg-white border border-slate-200 rounded-xl px-3 py-2 w-fit">
@@ -1303,7 +1342,7 @@ function PantallaAsistencia({
               const abierta = filaAbierta === c.id;
               return (
                 <Fragment key={c.id}>
-                  <tr className="border-b border-slate-100 hover:bg-slate-50/60">
+                  <tr className={`border-b border-slate-100 ${libresHoy.has(String(c.id)) && actual.estado === "A" ? "bg-orange-50 hover:bg-orange-50" : "hover:bg-slate-50/60"}`}>
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-2.5">
                         <div className="w-8 h-8 rounded-full bg-indigo-100 text-indigo-700 flex items-center justify-center text-[11px] font-semibold shrink-0">
@@ -1312,6 +1351,11 @@ function PantallaAsistencia({
                         <div className="min-w-0">
                           <p className="font-medium text-slate-900 leading-tight">{nombreCompleto(c)}</p>
                           {c.rut && <p className="text-[11px] text-slate-400 leading-tight">{c.rut}</p>}
+                          {libresHoy.has(String(c.id)) && (
+                            <span className={`inline-block mt-0.5 rounded px-1.5 text-[10px] font-semibold ${actual.estado === "A" ? "bg-orange-400 text-white" : "bg-slate-200 text-slate-600"}`}>
+                              {actual.estado === "A" ? "⚠ Día libre: asistió" : "Día libre"}
+                            </span>
+                          )}
                         </div>
                       </div>
                     </td>
@@ -1981,12 +2025,6 @@ function ModalCambioLote({ colaboradoresSeleccionados, todosColaboradores, super
             Área
           </button>
           <button
-            onClick={() => setTipoCambio("linea")}
-            className={`flex-1 rounded-lg py-1.5 text-[11px] font-medium transition ${tipoCambio === "linea" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500"}`}
-          >
-            Línea
-          </button>
-          <button
             onClick={() => setTipoCambio("supervisor")}
             className={`flex-1 rounded-lg py-1.5 text-[11px] font-medium transition ${tipoCambio === "supervisor" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500"}`}
           >
@@ -2033,17 +2071,6 @@ function ModalCambioLote({ colaboradoresSeleccionados, todosColaboradores, super
                 </button>
               ))}
             </div>
-          </div>
-        )}
-
-        {tipoCambio === "linea" && (
-          <div>
-            <label className="text-xs text-slate-500 mb-1.5 block">Nueva línea de proceso</label>
-            <select value={lineaNueva} onChange={e => setLineaNueva(e.target.value)} className={inputBase}>
-              <option value="">Sin línea</option>
-              {LINEAS.map(l => <option key={l.key} value={l.key}>{l.key}{l.area ? ` (${l.area})` : ""}</option>)}
-            </select>
-            <p className="text-xs text-slate-400 mt-2">Si la línea pertenece a un área (por ejemplo Línea 3 → Selección), el área también se actualiza. No queda en el historial.</p>
           </div>
         )}
 
@@ -2210,17 +2237,6 @@ function ModalNuevoColaborador({ colaboradores, saveColaboradores, onToast, onCl
             <label className="text-xs text-slate-500 mb-1 block">Área</label>
             <select value={form.area} onChange={e => set("area", e.target.value)} className={inputBase}>
               {AREAS.map(a => <option key={a} value={a}>{a}</option>)}
-            </select>
-          </div>
-          <div>
-            <label className="text-xs text-slate-500 mb-1 block">Línea de proceso</label>
-            <select
-              value={form.linea}
-              onChange={e => { const l = e.target.value; setForm(f => ({ ...f, linea: l, area: areaDeLinea(l) || f.area })); }}
-              className={inputBase}
-            >
-              <option value="">Sin línea</option>
-              {LINEAS.map(l => <option key={l.key} value={l.key}>{l.key}</option>)}
             </select>
           </div>
           <div>
@@ -2520,8 +2536,8 @@ function PantallaEstadoLaboral({
 
   // Plan para asociar a todo el personal activo de cada turno con su responsable.
   const planAsociacion = useMemo(() => {
-    const responsables = TURNOS.map(t => ({ turno: t.key, nombre: RESPONSABLES_TURNO[t.key], responsable: buscarResponsable(RESPONSABLES_TURNO[t.key], colaboradores) }));
-    const idsResp = new Set(responsables.filter(r => r.responsable).map(r => String(r.responsable.id)));
+    const responsables = TURNOS.map(t => { const rs = responsablesDeTurno(t.key, colaboradores); return { turno: t.key, nombre: textoResponsables(t.key, colaboradores), responsable: rs[0] || null, varios: rs.length > 1 }; });
+    const idsResp = new Set(TURNOS.flatMap(t => responsablesDeTurno(t.key, colaboradores)).map(c => String(c.id)));
     return responsables.map(r => {
       const personas = colaboradores
         .filter(c => !ESTADOS_INACTIVOS.includes(c.estadoJefe))
@@ -2578,18 +2594,17 @@ function PantallaEstadoLaboral({
   function descargarPlantilla() {
     // Excel directo (si la librería no cargó, se cae al CSV de siempre).
     if (typeof XLSX !== "undefined") {
-      const encabezados = ["rut", "nombre", "apellido_paterno", "apellido_materno", "area", "linea", "rol", "turno", "casillero", "estado_laboral", "recomendacion_bd_dotacion"];
+      const encabezados = ["rut", "nombre", "apellido_paterno", "apellido_materno", "area", "rol", "turno", "casillero", "estado_laboral", "recomendacion_bd_dotacion"];
       const datos = [
         encabezados,
-        ["11222333-4", "Juan", "Pérez", "Soto", "Selección", "Línea 3", "Operario de Packing", "T1", "C-11", "activo", ""],
-        ["22333444-5", "María", "López", "Díaz", "Lavado", "Lavado de Bandejas", "Movilizador", "T2", "C-12", "desvinculado_temporada", "Volver A Llamar"],
+        ["11222333-4", "Juan", "Pérez", "Soto", "Selección", "Operario de Packing", "T1", "C-11", "activo", ""],
+        ["22333444-5", "María", "López", "Díaz", "Lavado", "Movilizador", "T2", "C-12", "desvinculado_temporada", "Volver A Llamar"],
       ];
       const hoja = XLSX.utils.aoa_to_sheet(datos);
       hoja["!cols"] = encabezados.map(h => ({ wch: Math.max(14, h.length + 2) }));
       const ayuda = XLSX.utils.aoa_to_sheet([
         ["Campo", "Valores permitidos"],
         ["area", AREAS.join(", ")],
-        ["linea", LINEAS.map(l => l.key).join(", ") + " (opcional; si el área va vacía, se completa sola según la línea)"],
         ["rol", ROLES.join(", ")],
         ["turno", TURNOS.map(t => t.key).join(", ")],
         ["estado_laboral", OPCIONES_JEFE.map(o => o.key).join(", ")],
@@ -2603,7 +2618,7 @@ function PantallaEstadoLaboral({
       XLSX.writeFile(libro, "plantilla_colaboradores.xlsx");
       return;
     }
-    const contenido = "rut,nombre,apellido_paterno,apellido_materno,area,linea,rol,turno,casillero,estado_laboral,recomendacion_bd_dotacion\n11222333-4,Juan,Pérez,Soto,Selección,Línea 3,Operario de Packing,T1,C-11,activo,\n22333444-5,María,López,Díaz,Lavado,Lavado de Bandejas,Movilizador,T2,C-12,desvinculado_temporada,Volver A Llamar\n";
+    const contenido = "rut,nombre,apellido_paterno,apellido_materno,area,rol,turno,casillero,estado_laboral,recomendacion_bd_dotacion\n11222333-4,Juan,Pérez,Soto,Selección,Operario de Packing,T1,C-11,activo,\n22333444-5,María,López,Díaz,Lavado,Movilizador,T2,C-12,desvinculado_temporada,Volver A Llamar\n";
     const blob = new Blob([contenido], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -2662,7 +2677,7 @@ function PantallaEstadoLaboral({
               nombre: nombreCsv || existente.nombre,
               apellidoPaterno: apellidoPaternoCsv || existente.apellidoPaterno,
               apellidoMaterno: apellidoMaternoCsv || existente.apellidoMaterno,
-              area: areaCsv ? (AREAS.find(a => a.toLowerCase() === areaCsv.toLowerCase()) || areaCsv) : (areaDeLinea(lineaNorm) || existente.area),
+              area: areaCsv ? (AREAS.find(a => normTexto(a) === normTexto(areaCsv).replace(/\s*-\s*/g, " ")) || areaCsv) : (areaDeLinea(lineaNorm) || existente.area),
               linea: lineaNorm || existente.linea || "",
               rol: rolCsv ? normalizarRolImportado(rolCsv) : existente.rol,
               turnoActual: turnoCsv ? (TURNOS.some(t => t.key === turnoCsv.toUpperCase()) ? turnoCsv.toUpperCase() : existente.turnoActual) : existente.turnoActual,
@@ -2680,7 +2695,7 @@ function PantallaEstadoLaboral({
           if (!rut && existentesNombres.has(nombreCompletoFila.trim().toLowerCase())) { omitidosPorNombre++; return; }
 
           const turnoActual = TURNOS.some(t => t.key === turnoCsv.toUpperCase()) ? turnoCsv.toUpperCase() : "T1";
-          const area = areaCsv ? (AREAS.find(a => a.toLowerCase() === areaCsv.toLowerCase()) || areaCsv) : (areaDeLinea(lineaNorm) || AREAS[0]);
+          const area = areaCsv ? (AREAS.find(a => normTexto(a) === normTexto(areaCsv).replace(/\s*-\s*/g, " ")) || areaCsv) : (areaDeLinea(lineaNorm) || AREAS[0]);
           const rol = normalizarRolImportado(rolCsv);
           const estadoJefe = normalizarEstadoLaboralImportado(estadoCsv);
 
@@ -2759,7 +2774,7 @@ function PantallaEstadoLaboral({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <p className="text-sm font-medium text-slate-900">Importar colaboradores</p>
-            <p className="text-xs text-slate-500 mt-0.5">Columnas: rut, nombre, apellido_paterno, apellido_materno, area, linea, rol, turno, casillero, estado_laboral, recomendacion_bd_dotacion (opcional).</p>
+            <p className="text-xs text-slate-500 mt-0.5">Columnas: rut, nombre, apellido_paterno, apellido_materno, area, rol, turno, casillero, estado_laboral, recomendacion_bd_dotacion (opcional).</p>
           </div>
           <div className="flex gap-2 shrink-0">
             <button onClick={descargarPlantilla} className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50">
@@ -2904,7 +2919,6 @@ function PantallaEstadoLaboral({
               </th>
               <th className="px-4 py-3 font-medium">Colaborador</th>
               <th className="px-4 py-3 font-medium">Área</th>
-              <th className="px-4 py-3 font-medium">Línea</th>
               <th className="px-4 py-3 font-medium">Cargo</th>
               <th className="px-4 py-3 font-medium">Turno</th>
               <th className="px-4 py-3 font-medium">Supervisor</th>
@@ -2950,25 +2964,6 @@ function PantallaEstadoLaboral({
                   ) : (
                     <button onClick={() => setEditandoArea(c.id)} className="flex items-center gap-1 text-xs text-slate-600 hover:text-slate-900">
                       {c.area || "—"} <Pencil size={11} className="text-slate-400" />
-                    </button>
-                  )}
-                </td>
-                <td className="px-4 py-3">
-                  {editandoLinea === c.id ? (
-                    <select
-                      autoFocus
-                      value={c.linea || ""}
-                      onChange={e => guardarLinea(c.id, e.target.value)}
-                      onBlur={() => setEditandoLinea(null)}
-                      className="text-xs rounded-lg border border-slate-200 px-2 py-1.5 max-w-[190px]"
-                    >
-                      <option value="">Sin línea</option>
-                      {c.linea && !LINEAS.some(l => l.key === c.linea) && <option value={c.linea}>{c.linea}</option>}
-                      {LINEAS.map(l => <option key={l.key} value={l.key}>{l.key}</option>)}
-                    </select>
-                  ) : (
-                    <button onClick={() => setEditandoLinea(c.id)} className="flex items-center gap-1 text-xs text-slate-600 hover:text-slate-900 text-left">
-                      {c.linea || "—"} <Pencil size={11} className="text-slate-400 shrink-0" />
                     </button>
                   )}
                 </td>
@@ -3069,7 +3064,7 @@ function PantallaEstadoLaboral({
               </tr>
             ))}
             {lista.length === 0 && (
-              <tr><td colSpan={10} className="px-4 py-10 text-center text-slate-400">No hay colaboradores en este estado.</td></tr>
+              <tr><td colSpan={9} className="px-4 py-10 text-center text-slate-400">No hay colaboradores en este estado.</td></tr>
             )}
           </tbody>
         </table>
@@ -3089,21 +3084,21 @@ function PantallaEstadoLaboral({
         <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onClick={() => !asociando && setMostrarAsociar(false)}>
           <div onClick={e => e.stopPropagation()} className="bg-white rounded-2xl w-full max-w-lg p-6 space-y-4 shadow-xl max-h-[85vh] overflow-y-auto">
             <h2 className="font-semibold text-slate-900">Asociar equipos por turno</h2>
-            <p className="text-xs text-slate-500">Todo el personal activo de cada turno queda asociado a su responsable. Si después cambias de turno al responsable, podrás mover a todo su equipo.</p>
+            <p className="text-xs text-slate-500">Todo el personal activo de cada turno queda asociado a su responsable. El responsable de cada turno es quien hoy está en ese turno como supervisor: si lo cambias de turno, el nombre del turno se actualiza solo y aquí puedes volver a asociar a su equipo.</p>
             <div className="space-y-2.5">
               {planAsociacion.map(g => (
                 <div key={g.turno} className="rounded-xl border border-slate-200 p-3 text-xs space-y-1">
                   <p className="font-medium text-slate-900">{g.turno} · {g.nombre}</p>
                   {g.responsable ? (
                     <>
-                      <p className="text-slate-600">Encontrado: {nombreCompleto(g.responsable)} · {g.responsable.rol} · turno actual {g.responsable.turnoActual}</p>
-                      {g.responsable.turnoActual !== g.turno && (
-                        <p className="text-amber-700">Está en {g.responsable.turnoActual}, no en {g.turno}. Muévelo de turno si corresponde (no se cambia solo).</p>
+                      <p className="text-slate-600">Responsable: {nombreCompleto(g.responsable)} · {g.responsable.rol}</p>
+                      {g.varios && (
+                        <p className="text-amber-700">Hay más de un supervisor en {g.turno} ({g.nombre}). Se usará el primero; si no corresponde, cambia de turno al otro.</p>
                       )}
                       <p className="text-slate-600">{g.personas.length} persona(s) activas en {g.turno} · {g.yaAsociados} ya asociadas · {g.personas.length - g.yaAsociados} por asociar.</p>
                     </>
                   ) : (
-                    <p className="text-red-600">No se encontró a "{g.nombre}" en la lista de colaboradores. Agrégalo con "Agregar colaborador" (cargo Supervisor Producción) y vuelve a intentar.</p>
+                    <p className="text-red-600">No hay ningún supervisor en {g.turno}. Pasa al supervisor a este turno (o agrégalo con cargo Supervisor Producción) y vuelve a intentar.</p>
                   )}
                 </div>
               ))}
@@ -3488,10 +3483,10 @@ function rolesDeSeccion(seccion, turno) {
   lineas.forEach(l => DOTACION_REQUERIDA.find(x => x.linea === l)?.cargos.forEach(cg => { if ((cg[turno] || 0) > 0 && !roles.includes(cg.rol)) roles.push(cg.rol); }));
   return roles;
 }
-const AREA_A_SECCION = { "Selección": "Selección", "Lavado": "Lavado de Bandejas", "Envasado": "Envasado" };
+const AREA_A_SECCION = { "Selección": "Selección", "Lavado": "Lavado de Bandejas", "Envasado": "Envasado", "Túnel Cámara": "Túnel Cámara" };
 const ORDEN_SECCIONES = ["Jefaturas", ...SECCIONES_TURNO.map(g => g.nombre), "Otras", "Sin línea"];
 
-function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgregar, onToast, paradas, saveParadasAgregar }) {
+function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgregar, onToast, paradas, saveParadasAgregar, registros }) {
   const [semana, setSemana] = useState(lunesDe(today()));
   const [turnoSel, setTurnoSel] = useState("T1");
   const [areaFiltro, setAreaFiltro] = useState("Todos");
@@ -3509,6 +3504,9 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
   const [varianteMes, setVarianteMes] = useState(0);
   const [verParadas, setVerParadas] = useState(true);
   const [verDetalleFalt, setVerDetalleFalt] = useState(true);
+  const [subvista, setSubvista] = useState("calendario"); // "calendario" | "seguimiento" | "grilla"
+  const [diaSel, setDiaSel] = useState(null);
+  const [soloNovedades, setSoloNovedades] = useState(true);
 
   // Líneas paradas por día (clave "<turno>|<fecha>"). Lo editado y aún sin guardar vive en paradasDraft.
   const paradasGuardadas = useMemo(() => {
@@ -3674,6 +3672,19 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
     return { c, faltaLibre, sinAsignar, domingos, libresMes, excede: domingos > MAX_DOMINGOS_MES, cumple: !faltaLibre && domingos <= MAX_DOMINGOS_MES };
   }), [personasMes, borradorMes, semanasMes, diasMes, mesSel]);
 
+  // Alertas: personas que asistieron un día que tenían programado libre.
+  const regMesA = useMemo(() => {
+    const m = new Set();
+    (registros || []).forEach(r => { if (r.estado === "A" && String(r.fecha).slice(0, 7) === mesSel) m.add(`${String(r.colabId)}|${String(r.fecha).slice(0, 10)}`); });
+    return m;
+  }, [registros, mesSel]);
+  const alertasLibre = useMemo(() => {
+    const lista = [];
+    filasMes.forEach(f => diasMes.forEach(d => {
+      if (diasSemanaMes(d.lunes, f.c.id)[d.idx] === "L" && regMesA.has(`${String(f.c.id)}|${d.iso}`)) lista.push({ c: f.c, d });
+    }));
+    return lista.sort((a, b) => b.d.iso.localeCompare(a.d.iso));
+  }, [filasMes, diasMes, regMesA, borradorMes]);
   const incumplenMes = filasMes.filter(f => !f.cumple);
   const sinAsignarMes = filasMes.filter(f => f.sinAsignar > 0);
   const dotacionMes = diasMes.map(d => filasMes.filter(f => diasSemanaMes(d.lunes, f.c.id)[d.idx] === "T").length);
@@ -3691,6 +3702,8 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
     seccionesVisibles(personasMes).forEach(sec => rolesDeSeccion(sec, turnoSel).forEach(r => claves.add(`${sec}|${r}`)));
     const res = new Array(n).fill(0);
     const detalle = [];
+    const porClave = [];
+    const reqPorDia = new Array(n).fill(0);
     let requerido = 0;
     claves.forEach(k => {
       const [sec, rol] = k.split("|");
@@ -3701,11 +3714,81 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
       const porDia = new Array(n).fill(0);
       for (let i = 0; i < n; i++) { porDia[i] = Math.max(0, demandaSeccionRol(sec, rol, turnoSel, diasMes[i].iso, esParada) - c[i]); res[i] += porDia[i]; }
       const total = porDia.reduce((a, x) => a + x, 0);
+      const reqDias = diasMes.map(d => demandaSeccionRol(sec, rol, turnoSel, d.iso, esParada));
+      reqDias.forEach((v, i) => { reqPorDia[i] += v; });
+      porClave.push({ sec, rol, reqDias, trabDias: c, faltaDias: porDia });
       if (total > 0) detalle.push({ sec, rol, req, personas: personasMes.filter(p => seccionDePersona(p) === sec && (p.rol || "—") === rol).length, porDia, total, maximo: Math.max(...porDia) });
     });
     detalle.sort((a, b) => b.total - a.total);
-    return { porDia: res, requerido, total: res.reduce((a, x) => a + x, 0), detalle };
+    return { porDia: res, requerido, total: res.reduce((a, x) => a + x, 0), detalle, porClave, reqPorDia };
   }, [personasMes, borradorMes, diasMes, turnoSel, lineaFiltro, areaFiltro, paradasDraft, paradasGuardadas]);
+
+  // Personas necesarias vs. registradas (por sección y cargo). parFn(linea, iso) -> true si la línea está parada.
+  // Reglas: 1 día libre por semana (necesito ≥ demanda semanal × 7/6) y máx. MAX_DOMINGOS_MES domingos por persona
+  // (necesito ≥ suma de la demanda de los domingos ÷ MAX_DOMINGOS_MES).
+  const calcPersonal = (parFn) => {
+    const reg = new Map();
+    colaboradores
+      .filter(c => !ESTADOS_INACTIVOS.includes(c.estadoJefe) && c.rol !== "Jefe de Producción" && c.turnoActual === turnoSel)
+      .forEach(c => { const k = `${seccionDePersona(c)}|${c.rol || "—"}`; reg.set(k, (reg.get(k) || 0) + 1); });
+    const claves = new Set(reg.keys());
+    ["Jefaturas", ...SECCIONES_TURNO.map(g => g.nombre)].forEach(sec => rolesDeSeccion(sec, turnoSel).forEach(r => claves.add(`${sec}|${r}`)));
+    const filas = [];
+    claves.forEach(k => {
+      const [sec, rol] = k.split("|");
+      if (!demandaSeccionRol(sec, rol, turnoSel, null, null)) return;
+      const D = diasMes.map(d => demandaSeccionRol(sec, rol, turnoSel, d.iso, parFn));
+      const porSemana = new Map();
+      diasMes.forEach((d, i) => { const g = porSemana.get(d.lunes) || { suma: 0, n: 0 }; g.suma += D[i]; g.n++; porSemana.set(d.lunes, g); });
+      const nSem = Math.max(0, ...[...porSemana.values()].map(g => Math.ceil((g.suma / g.n) * 7 / 6)));
+      const sumaDom = diasMes.reduce((a, d, i) => a + (d.idx === 6 ? D[i] : 0), 0);
+      const nDom = Math.ceil(sumaDom / MAX_DOMINGOS_MES);
+      const necesarias = Math.max(nSem, nDom, ...D);
+      const registradas = reg.get(k) || 0;
+      filas.push({ sec, rol, registradas, nSem, nDom, necesarias, faltan: Math.max(0, necesarias - registradas), sobran: Math.max(0, registradas - necesarias) });
+    });
+    filas.sort((a, b) => ORDEN_SECCIONES.indexOf(a.sec) - ORDEN_SECCIONES.indexOf(b.sec) || b.faltan - a.faltan);
+    return { filas, faltan: filas.reduce((a, f) => a + f.faltan, 0), necesarias: filas.reduce((a, f) => a + f.necesarias, 0), registradas: filas.reduce((a, f) => a + f.registradas, 0) };
+  };
+  const personalMes = useMemo(() => calcPersonal(esParada), [colaboradores, turnoSel, diasMes, paradasDraft, paradasGuardadas]);
+  // Recomendación: ¿qué líneas conviene cerrar los domingos para necesitar menos gente?
+  const recomendacion = useMemo(() => {
+    const domingos = new Set(diasMes.filter(d => d.idx === 6).map(d => d.iso));
+    const base = personalMes;
+    const conCierre = (cerradas) => calcPersonal((l, iso) => esParada(l, iso) || (cerradas.includes(l) && domingos.has(iso)));
+    const yaCerradas = (l) => [...domingos].every(iso => esParada(l, iso));
+    const candidatas = LINEAS_PARABLES.filter(l => !yaCerradas(l));
+    const porLinea = candidatas.map(l => {
+      const r = conCierre([l]);
+      const puestos = DOTACION_REQUERIDA.find(x => x.linea === l)?.cargos.reduce((a, cg) => a + (cg[turnoSel] || 0), 0) || 0;
+      return { linea: l, sec: seccionDe(l), puestos, faltan: r.faltan, reduccion: base.faltan - r.faltan };
+    }).filter(x => x.puestos > 0).sort((a, b) => b.reduccion - a.reduccion || a.puestos - b.puestos);
+    // plan: se agregan líneas una a una mientras sigan reduciendo lo que falta
+    const plan = [];
+    let actual = base, cerradas = [];
+    while (actual.faltan > 0) {
+      let mejor = null;
+      candidatas.filter(l => !cerradas.includes(l)).forEach(l => {
+        const r = conCierre([...cerradas, l]);
+        const ganancia = actual.faltan - r.faltan;
+        if (ganancia > 0 && (!mejor || ganancia > mejor.ganancia)) mejor = { l, r, ganancia };
+      });
+      if (!mejor) break;
+      cerradas = [...cerradas, mejor.l];
+      plan.push({ linea: mejor.l, sec: seccionDe(mejor.l), ganancia: mejor.ganancia, quedan: mejor.r.faltan });
+      actual = mejor.r;
+    }
+    return { base, porLinea, plan, final: actual };
+  }, [personalMes, colaboradores, turnoSel, diasMes, paradasDraft, paradasGuardadas]);
+  function cerrarDomingos(lineas) {
+    setParadasDraft(p => {
+      const n = { ...p };
+      isosDomingos().forEach(iso => { const cur = paradasDe(turnoSel, iso); n[`${turnoSel}|${iso}`] = [...cur, ...lineas.filter(l => !cur.includes(l))]; });
+      return n;
+    });
+    setSinGuardarMes(true);
+    onToast && onToast(`Domingos cerrados en: ${lineas.join(", ")}. Presiona “Generar mes” y “Guardar mes”.`);
+  }
 
   function moverMes(delta) {
     const [y, m] = mesSel.split("-").map(Number);
@@ -3930,7 +4013,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
             </button>
           ))}
         </div>
-        <span className="text-xs text-slate-500">Responsable: <strong className="text-slate-700">{RESPONSABLES_TURNO[turnoSel]}</strong></span>
+        <span className="text-xs text-slate-500">Responsable: <strong className="text-slate-700">{textoResponsables(turnoSel, colaboradores)}</strong></span>
       </div>
 
       <div className="flex flex-wrap items-center gap-3">
@@ -4009,6 +4092,13 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
         </div>
       )}
 
+      <div className="flex bg-white border border-slate-200 rounded-xl p-1 gap-1 w-fit max-w-full overflow-x-auto">
+        {[["calendario", "Calendario"], ["seguimiento", "Seguimiento"], ["grilla", "Grilla por persona"], ["personal", "Personas y domingos"]].map(([k, l]) => (
+          <button key={k} onClick={() => setSubvista(k)}
+            className={`px-4 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition ${subvista === k ? "bg-indigo-600 text-white" : "text-slate-600 hover:bg-slate-100"}`}>{l}</button>
+        ))}
+      </div>
+
       {(() => {
         const totalCols = diasMes.length + 3;
         const gruposM = [];
@@ -4019,8 +4109,363 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
           const u = gruposM[gruposM.length - 1];
           if (u && u.etiqueta === etiqueta) u.filas.push(f); else gruposM.push({ etiqueta, filas: [f] });
         });
+
+        // ---------- CALENDARIO ----------
+        const hoyISO = today();
+        const nombreDia = (d) => fechaDeISO(d.iso).toLocaleDateString("es-CL", { weekday: "long", day: "numeric", month: "long" });
+        let calendarioNode = null;
+        if (subvista === "calendario") {
+          const celdas = [...Array(diasMes[0].idx).fill(null), ...diasMes.map((d, i) => ({ d, i }))];
+          const sinGenerar = sinAsignarMes.length > 0;
+          const sel = diaSel ? diasMes.findIndex(d => d.iso === diaSel) : -1;
+          let detalleNode = null;
+          if (sel >= 0) {
+            const d = diasMes[sel];
+            const trabajan = filasMes.filter(f => diasSemanaMes(d.lunes, f.c.id)[d.idx] === "T");
+            const descansan = filasMes.filter(f => diasSemanaMes(d.lunes, f.c.id)[d.idx] === "L");
+            const agrupar_ = (lista) => {
+              const m = new Map();
+              lista.forEach(f => { const k = seccionDePersona(f.c); if (!m.has(k)) m.set(k, []); m.get(k).push(f.c); });
+              return ORDEN_SECCIONES.filter(k => m.has(k)).map(k => [k, m.get(k)]);
+            };
+            const cargosDia = faltantesMes.porClave
+              .map(x => ({ ...x, req: x.reqDias[sel], trab: x.trabDias[sel], falta: x.faltaDias[sel] }))
+              .filter(x => x.req > 0 || x.trab > 0)
+              .sort((a, b) => b.falta - a.falta || ORDEN_SECCIONES.indexOf(a.sec) - ORDEN_SECCIONES.indexOf(b.sec));
+            const faltan = faltantesMes.porDia[sel];
+            const paradasDia = paradasDe(turnoSel, d.iso);
+            detalleNode = (
+              <Card className="!p-0 overflow-hidden">
+                <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-100">
+                  <p className="text-sm font-semibold text-slate-900 capitalize">{nombreDia(d)}</p>
+                  <button onClick={() => setDiaSel(null)} className="text-xs text-slate-500 hover:text-slate-800">Cerrar</button>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-4">
+                  <div><p className="text-[11px] text-slate-500">Requerido</p><p className="text-xl font-semibold text-slate-900">{faltantesMes.reqPorDia[sel]}</p></div>
+                  <div><p className="text-[11px] text-slate-500">Trabajan</p><p className="text-xl font-semibold text-slate-900">{trabajan.length}</p></div>
+                  <div><p className="text-[11px] text-slate-500">Faltan</p><p className={`text-xl font-semibold ${faltan === 0 ? "text-emerald-600" : "text-red-600"}`}>{faltan}</p></div>
+                  <div><p className="text-[11px] text-slate-500">Descansan</p><p className="text-xl font-semibold text-slate-900">{descansan.length}</p></div>
+                </div>
+                {paradasDia.length > 0 && (
+                  <p className="px-4 pb-3 text-xs text-slate-600"><strong>Líneas paradas:</strong> {paradasDia.join(", ")}</p>
+                )}
+                <div className="overflow-x-auto border-t border-slate-100">
+                  <table className="text-xs border-collapse w-full min-w-[480px]">
+                    <thead><tr className="bg-slate-50 text-slate-600">
+                      <th className="px-3 py-2 text-left font-semibold">Sección · cargo</th>
+                      <th className="px-2 py-2 text-center font-semibold">Requerido</th>
+                      <th className="px-2 py-2 text-center font-semibold">Trabajan</th>
+                      <th className="px-2 py-2 text-center font-semibold">Faltan / sobran</th>
+                    </tr></thead>
+                    <tbody>
+                      {cargosDia.map(x => (
+                        <tr key={`${x.sec}|${x.rol}`} className="border-t border-slate-100">
+                          <td className="px-3 py-1.5 text-slate-800"><span className="text-slate-500">{x.sec} · </span><strong>{x.rol}</strong></td>
+                          <td className="px-2 py-1.5 text-center text-slate-600">{x.req}</td>
+                          <td className="px-2 py-1.5 text-center text-slate-800 font-semibold">{x.trab}</td>
+                          <td className={`px-2 py-1.5 text-center font-bold ${x.falta > 0 ? "text-red-600" : x.trab > x.req ? "text-sky-600" : "text-emerald-600"}`}>
+                            {x.falta > 0 ? `faltan ${x.falta}` : x.trab > x.req ? `sobran ${x.trab - x.req}` : "cubierto"}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="grid md:grid-cols-2 gap-0 border-t border-slate-100">
+                  {[["Trabajan", trabajan, "bg-emerald-50 text-emerald-800"], ["Descansan", descansan, "bg-slate-100 text-slate-700"]].map(([titulo, lista, chip]) => (
+                    <details key={titulo} className="px-4 py-3 border-b md:border-b-0 md:border-r border-slate-100 last:border-r-0">
+                      <summary className="cursor-pointer text-xs font-semibold text-slate-700">{titulo} ({lista.length})</summary>
+                      <div className="mt-2 space-y-2 max-h-72 overflow-y-auto">
+                        {agrupar_(lista).map(([sec, personas]) => (
+                          <div key={sec}>
+                            <p className="text-[10px] font-semibold text-slate-500 uppercase">{sec} · {personas.length}</p>
+                            <div className="mt-1 flex flex-wrap gap-1">
+                              {personas.map(c => <span key={c.id} className={`rounded-full px-2 py-0.5 text-[10px] ${chip}`} title={c.rol}>{nombreCompleto(c)}</span>)}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </details>
+                  ))}
+                </div>
+              </Card>
+            );
+          }
+          calendarioNode = (
+            <>
+              <Card className="!p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                  <p className="text-sm font-semibold text-slate-900">Calendario de {turnoSel} · {mesSel}</p>
+                  <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500">
+                    <span className="flex items-center gap-1"><span className="h-3 w-3 rounded bg-emerald-100 border border-emerald-300" /> Cubierto</span>
+                    <span className="flex items-center gap-1"><span className="h-3 w-3 rounded bg-amber-100 border border-amber-300" /> Faltan pocos</span>
+                    <span className="flex items-center gap-1"><span className="h-3 w-3 rounded bg-red-100 border border-red-300" /> Faltan varios</span>
+                  </div>
+                </div>
+                {sinGenerar && <p className="mb-3 text-xs text-amber-700">Todavía no hay turnos generados para todo el mes: presiona “Generar mes”.</p>}
+                <div className="overflow-x-auto">
+                  <div className="grid grid-cols-7 gap-1.5 min-w-[560px]">
+                    {DIAS_CORTOS.map(n => <div key={n} className={`text-center text-[11px] font-medium ${n === "Dom" ? "text-amber-700" : "text-slate-500"}`}>{n}</div>)}
+                    {celdas.map((c, k) => {
+                      if (!c) return <div key={`v${k}`} />;
+                      const { d, i } = c;
+                      const falta = faltantesMes.porDia[i], req = faltantesMes.reqPorDia[i], trab = dotacionMes[i];
+                      const ratio = req > 0 ? falta / req : 0;
+                      const tono = sinGenerar ? "bg-slate-50 border-slate-200 text-slate-500"
+                        : falta === 0 ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                        : ratio <= 0.05 ? "bg-amber-50 border-amber-200 text-amber-800"
+                        : "bg-red-50 border-red-200 text-red-800";
+                      const nPar = paradasDe(turnoSel, d.iso).length;
+                      return (
+                        <button key={d.iso} onClick={() => setDiaSel(diaSel === d.iso ? null : d.iso)}
+                          className={`rounded-lg border p-1.5 text-left transition hover:shadow-sm ${tono} ${diaSel === d.iso ? "ring-2 ring-indigo-500" : ""} ${d.iso === hoyISO ? "outline outline-2 outline-slate-900/30" : ""}`}>
+                          <div className="flex items-center justify-between">
+                            <span className="text-sm font-bold">{d.num}</span>
+                            {nPar > 0 && <span className="text-[9px] rounded bg-white/70 px-1" title={`${nPar} línea(s) parada(s)`}>⏸ {nPar}</span>}
+                          </div>
+                          <p className="text-[10px] leading-tight mt-0.5">{trab} trabajan</p>
+                          <p className="text-[10px] leading-tight font-semibold">{sinGenerar ? "—" : falta === 0 ? "✓ cubierto" : `faltan ${falta}`}</p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <p className="mt-3 text-[11px] text-slate-400">Haz clic en un día para ver quién trabaja, quién descansa y qué cargos faltan. ⏸ = líneas paradas ese día.</p>
+              </Card>
+              {detalleNode}
+            </>
+          );
+        }
+
+        // ---------- SEGUIMIENTO (programado vs asistencia real) ----------
+        let seguimientoNode = null;
+        if (subvista === "seguimiento") {
+          const reg = new Map();
+          (registros || []).forEach(r => {
+            const f = String(r.fecha).slice(0, 10);
+            if (f.slice(0, 7) === mesSel && r.estado) reg.set(`${String(r.colabId)}|${f}`, r.estado);
+          });
+          const filasSeg = filasMes.map(f => {
+            const c = f.c;
+            let prog = 0, asistio = 0, falto = 0, licVac = 0, libreTrab = 0, sinMarcar = 0, domReal = 0;
+            const tira = diasMes.map(d => {
+              const p = diasSemanaMes(d.lunes, c.id)[d.idx];
+              const est = reg.get(`${String(c.id)}|${d.iso}`);
+              if (est === "A" && d.idx === 6) domReal++;
+              const pasado = d.iso < hoyISO || (d.iso === hoyISO && !!est);
+              if (!pasado) return { d, cod: "fut", txt: "Aún no ocurre" };
+              if (p === "T") {
+                prog++;
+                if (est === "A") { asistio++; return { d, cod: "ok", txt: "Trabajó (programado)" }; }
+                if (est === "F") { falto++; return { d, cod: "falta", txt: "FALTÓ a su turno" }; }
+                if (est === "L" || est === "V") { licVac++; return { d, cod: "lic", txt: est === "L" ? "Licencia" : "Vacaciones" }; }
+                sinMarcar++; return { d, cod: "sin", txt: "Sin marcar asistencia" };
+              }
+              if (p === "L") {
+                if (est === "A") { libreTrab++; return { d, cod: "extra", txt: "Trabajó en su día libre" }; }
+                return { d, cod: "libre", txt: "Día libre" };
+              }
+              return { d, cod: "sinprog", txt: "Sin programar" };
+            });
+            const novedades = falto + libreTrab + sinMarcar + licVac + (domReal > MAX_DOMINGOS_MES ? 1 : 0);
+            return { c, prog, asistio, falto, licVac, libreTrab, sinMarcar, domReal, tira, novedades, peso: falto * 4 + libreTrab * 3 + (domReal > MAX_DOMINGOS_MES ? 5 : 0) + sinMarcar + licVac };
+          });
+          const tot = (k) => filasSeg.reduce((a, x) => a + x[k], 0);
+          const cumpl = (tot("asistio") + tot("falto")) > 0 ? Math.round((tot("asistio") / (tot("asistio") + tot("falto"))) * 100) : 0;
+          const excedenDom = filasSeg.filter(x => x.domReal > MAX_DOMINGOS_MES).length;
+          const visibles = (soloNovedades ? filasSeg.filter(x => x.novedades > 0) : filasSeg).sort((a, b) => b.peso - a.peso);
+          const colorCod = { ok: "bg-emerald-500", falta: "bg-red-500", lic: "bg-sky-400", extra: "bg-orange-400", sin: "bg-slate-300 border border-dashed border-slate-400", libre: "bg-white border border-slate-200", fut: "bg-slate-50 border border-slate-100", sinprog: "bg-slate-100" };
+          const tarjetas = [
+            ["Cumplimiento", (tot("asistio") + tot("falto")) > 0 ? `${cumpl}%` : "—", "asistió de los turnos con asistencia registrada", cumpl >= 90 ? "text-emerald-600" : "text-amber-600"],
+            ["Faltas", tot("falto"), "no vinieron a su turno", tot("falto") ? "text-red-600" : "text-emerald-600"],
+            ["Licencias / vacaciones", tot("licVac"), "en días de turno", "text-sky-600"],
+            ["Trabajaron en su libre", tot("libreTrab"), "vinieron en día libre", tot("libreTrab") ? "text-orange-600" : "text-slate-900"],
+            ["Sin marcar", tot("sinMarcar"), "turnos pasados sin asistencia", tot("sinMarcar") ? "text-amber-600" : "text-slate-900"],
+            [`Más de ${MAX_DOMINGOS_MES} domingos`, excedenDom, "personas, según asistencia real", excedenDom ? "text-red-600" : "text-emerald-600"],
+          ];
+          seguimientoNode = (
+            <>
+              <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
+                {tarjetas.map(([t, v, sub, color]) => (
+                  <Card key={t} className="!p-3"><p className="text-[11px] text-slate-500">{t}</p><p className={`text-2xl font-semibold ${color}`}>{v}</p><p className="text-[10px] text-slate-400 leading-tight">{sub}</p></Card>
+                ))}
+              </div>
+              <Card className="!p-0 overflow-hidden">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-slate-100">
+                  <div>
+                    <p className="text-sm font-semibold text-slate-900">Programado vs. lo que pasó · {turnoSel} · {mesSel}</p>
+                    <p className="text-[11px] text-slate-500">Compara el turno programado con la asistencia que registras cada día. Solo cuenta los días que ya pasaron.</p>
+                  </div>
+                  <label className="flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
+                    <input type="checkbox" checked={soloNovedades} onChange={e => setSoloNovedades(e.target.checked)} /> Solo con novedades ({filasSeg.filter(x => x.novedades > 0).length})
+                  </label>
+                </div>
+                <div className="flex flex-wrap gap-x-4 gap-y-1 px-4 py-2 text-[11px] text-slate-500 border-b border-slate-100 bg-slate-50">
+                  {[["ok", "Cumplió"], ["falta", "Faltó"], ["lic", "Licencia/vacaciones"], ["extra", "Trabajó en su libre"], ["sin", "Sin marcar"], ["libre", "Libre"]].map(([k, l]) => (
+                    <span key={k} className="flex items-center gap-1"><span className={`h-3 w-3 rounded-sm ${colorCod[k]}`} /> {l}</span>
+                  ))}
+                </div>
+                {sinAsignarMes.length > 0 && <p className="px-4 py-2 text-xs text-amber-700">Primero genera y guarda el mes: sin turnos programados no hay contra qué comparar.</p>}
+                <div className="overflow-x-auto">
+                  <table className="text-xs border-collapse w-full min-w-[860px]">
+                    <thead><tr className="bg-slate-50 text-slate-600">
+                      <th className="sticky left-0 z-10 bg-slate-50 px-3 py-2 text-left font-semibold min-w-[200px]">Colaborador</th>
+                      <th className="px-2 py-2 text-left font-semibold">Días del mes</th>
+                      <th className="px-2 py-2 text-center font-semibold">Prog.</th>
+                      <th className="px-2 py-2 text-center font-semibold">Asistió</th>
+                      <th className="px-2 py-2 text-center font-semibold">Faltas</th>
+                      <th className="px-2 py-2 text-center font-semibold">Lic/Vac</th>
+                      <th className="px-2 py-2 text-center font-semibold">En libre</th>
+                      <th className="px-2 py-2 text-center font-semibold">Sin marcar</th>
+                      <th className="px-2 py-2 text-center font-semibold">Dom. reales</th>
+                    </tr></thead>
+                    <tbody>
+                      {visibles.map(x => (
+                        <tr key={x.c.id} className="border-t border-slate-100 hover:bg-slate-50/60">
+                          <td className="sticky left-0 z-10 bg-white px-3 py-1.5">
+                            <p className="font-medium text-slate-900 truncate max-w-[190px]">{nombreCompleto(x.c)}</p>
+                            <p className="text-[10px] text-slate-400 truncate max-w-[190px]">{seccionDePersona(x.c)} · {x.c.rol}</p>
+                          </td>
+                          <td className="px-2 py-1.5">
+                            <div className="flex gap-px">
+                              {x.tira.map(t => <span key={t.d.iso} title={`${DIAS_CORTOS[t.d.idx]} ${t.d.num}: ${t.txt}`} className={`h-4 w-2.5 rounded-sm ${colorCod[t.cod]} ${t.d.idx === 6 ? "ml-px" : ""}`} />)}
+                            </div>
+                          </td>
+                          <td className="text-center text-slate-600">{x.prog}</td>
+                          <td className="text-center text-slate-800 font-semibold">{x.asistio}</td>
+                          <td className={`text-center font-semibold ${x.falto ? "text-red-600" : "text-slate-300"}`}>{x.falto || "·"}</td>
+                          <td className={`text-center font-semibold ${x.licVac ? "text-sky-600" : "text-slate-300"}`}>{x.licVac || "·"}</td>
+                          <td className={`text-center font-semibold ${x.libreTrab ? "text-orange-600" : "text-slate-300"}`}>{x.libreTrab || "·"}</td>
+                          <td className={`text-center font-semibold ${x.sinMarcar ? "text-amber-600" : "text-slate-300"}`}>{x.sinMarcar || "·"}</td>
+                          <td className={`text-center font-semibold ${x.domReal > MAX_DOMINGOS_MES ? "text-red-600" : "text-slate-600"}`}>{x.domReal}/{MAX_DOMINGOS_MES}</td>
+                        </tr>
+                      ))}
+                      {visibles.length === 0 && <tr><td colSpan={9} className="px-4 py-8 text-center text-slate-400">{soloNovedades ? "Sin novedades por ahora." : "No hay personas en este turno."}</td></tr>}
+                    </tbody>
+                  </table>
+                </div>
+              </Card>
+            </>
+          );
+        }
+
+        let personalNode = null;
+        if (subvista === "personal") {
+          const R = recomendacion, B = R.base;
+          personalNode = (
+            <>
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <Card className="!p-3"><p className="text-[11px] text-slate-500">Personas registradas</p><p className="text-2xl font-semibold text-slate-900">{B.registradas}</p><p className="text-[10px] text-slate-400">en {turnoSel}, activas en la app</p></Card>
+                <Card className="!p-3"><p className="text-[11px] text-slate-500">Personas necesarias</p><p className="text-2xl font-semibold text-slate-900">{B.necesarias}</p><p className="text-[10px] text-slate-400">con 1 libre/semana y máx. {MAX_DOMINGOS_MES} domingos</p></Card>
+                <Card className="!p-3"><p className="text-[11px] text-slate-500">Personas que faltan</p><p className={`text-2xl font-semibold ${B.faltan ? "text-red-600" : "text-emerald-600"}`}>{B.faltan}</p><p className="text-[10px] text-slate-400">suma de los cargos con déficit</p></Card>
+                <Card className="!p-3"><p className="text-[11px] text-slate-500">Si sigues el plan de cierre</p><p className={`text-2xl font-semibold ${R.final.faltan ? "text-amber-600" : "text-emerald-600"}`}>{R.final.faltan}</p><p className="text-[10px] text-slate-400">{R.plan.length ? `cerrando ${R.plan.length} línea(s) los domingos` : "sin cambios posibles"}</p></Card>
+              </div>
+
+              <Card className="!p-0 overflow-hidden">
+                <div className="px-4 py-3 border-b border-slate-100">
+                  <p className="text-sm font-semibold text-slate-900">Recomendación: cerrar líneas los domingos</p>
+                  <p className="text-[11px] text-slate-500">Casi todo el faltante viene de los domingos: como cada persona puede trabajar solo {MAX_DOMINGOS_MES} domingos al mes, para cubrir {diasMes.filter(d => d.idx === 6).length} domingos completos se necesita cerca del doble de gente. Cerrar líneas esos días baja la cantidad de personas necesarias.</p>
+                </div>
+                {R.plan.length === 0 ? (
+                  <p className="px-4 py-4 text-xs text-emerald-700">{B.faltan === 0 ? "Con la gente registrada alcanza para todo el mes: no hace falta cerrar líneas." : "Cerrar más líneas los domingos ya no reduce el faltante."}</p>
+                ) : (
+                  <div className="p-4 space-y-3">
+                    <p className="text-xs text-slate-700">Plan sugerido (en este orden, cada línea cerrada <strong>todos los domingos del mes</strong>):</p>
+                    <ol className="space-y-1.5">
+                      {R.plan.map((x, i) => (
+                        <li key={x.linea} className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2 text-xs">
+                          <span><strong>{i + 1}. {x.linea}</strong> <span className="text-slate-500">· {x.sec}</span></span>
+                          <span className="text-slate-600">baja <strong className="text-emerald-700">{x.ganancia}</strong> persona(s) · quedan faltando <strong>{x.quedan}</strong></span>
+                        </li>
+                      ))}
+                    </ol>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button onClick={() => cerrarDomingos(R.plan.map(x => x.linea))} className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700">Aplicar plan a los domingos</button>
+                      <span className="text-[11px] text-slate-500">Solo marca las líneas como paradas en el borrador; después presiona “Generar mes” y “Guardar mes”. Puedes ajustarlo en “Líneas que operan cada día”.</span>
+                    </div>
+                  </div>
+                )}
+                {R.porLinea.length > 0 && (
+                  <div className="overflow-x-auto border-t border-slate-100">
+                    <table className="text-xs border-collapse w-full min-w-[520px]">
+                      <thead><tr className="bg-slate-50 text-slate-600">
+                        <th className="px-3 py-2 text-left font-semibold">Si cierro solo esta línea los domingos</th>
+                        <th className="px-2 py-2 text-center font-semibold">Puestos que libera cada domingo</th>
+                        <th className="px-2 py-2 text-center font-semibold">Personas que dejan de faltar</th>
+                        <th className="px-2 py-2 text-center font-semibold">Faltarían</th>
+                      </tr></thead>
+                      <tbody>
+                        {R.porLinea.map(x => (
+                          <tr key={x.linea} className="border-t border-slate-100">
+                            <td className="px-3 py-1.5"><strong>{x.linea}</strong> <span className="text-slate-500">· {x.sec}</span></td>
+                            <td className="px-2 py-1.5 text-center text-slate-600">{x.puestos}</td>
+                            <td className={`px-2 py-1.5 text-center font-semibold ${x.reduccion > 0 ? "text-emerald-700" : "text-slate-400"}`}>{x.reduccion > 0 ? `-${x.reduccion}` : "0"}</td>
+                            <td className="px-2 py-1.5 text-center text-slate-700">{x.faltan}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+                <p className="px-4 py-2 text-[11px] text-slate-500 bg-slate-50 border-t border-slate-100">La app solo mide cuánta gente se necesita; qué líneas se pueden cerrar depende de producción (pedidos, fruta disponible). Otras salidas: contratar, o dejar que algunos domingos operen menos líneas en vez de cerrar todos.</p>
+              </Card>
+
+              <Card className="!p-0 overflow-hidden">
+                <div className="px-4 py-3 border-b border-slate-100">
+                  <p className="text-sm font-semibold text-slate-900">Personas por sección y cargo · {turnoSel} · {mesSel}</p>
+                  <p className="text-[11px] text-slate-500">“Necesarias” es el mayor entre lo que exige el día libre semanal y lo que exigen los domingos. Cuenta las líneas que tienes paradas.</p>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="text-xs border-collapse w-full min-w-[640px]">
+                    <thead><tr className="bg-slate-50 text-slate-600">
+                      <th className="px-3 py-2 text-left font-semibold">Sección · cargo</th>
+                      <th className="px-2 py-2 text-center font-semibold">Registradas</th>
+                      <th className="px-2 py-2 text-center font-semibold" title="Para dar 1 libre por semana">Necesarias por libre semanal</th>
+                      <th className="px-2 py-2 text-center font-semibold" title="Para cubrir los domingos con máx. 2 por persona">Necesarias por domingos</th>
+                      <th className="px-2 py-2 text-center font-semibold">Necesarias</th>
+                      <th className="px-2 py-2 text-center font-semibold">Faltan / sobran</th>
+                    </tr></thead>
+                    <tbody>
+                      {B.filas.map(f => (
+                        <tr key={`${f.sec}|${f.rol}`} className="border-t border-slate-100">
+                          <td className="px-3 py-1.5"><span className="text-slate-500">{f.sec} · </span><strong>{f.rol}</strong></td>
+                          <td className="px-2 py-1.5 text-center text-slate-800 font-semibold">{f.registradas}</td>
+                          <td className="px-2 py-1.5 text-center text-slate-600">{f.nSem}</td>
+                          <td className={`px-2 py-1.5 text-center ${f.nDom > f.nSem ? "text-amber-700 font-semibold" : "text-slate-600"}`}>{f.nDom}</td>
+                          <td className="px-2 py-1.5 text-center text-slate-800 font-semibold">{f.necesarias}</td>
+                          <td className={`px-2 py-1.5 text-center font-bold ${f.faltan > 0 ? "text-red-600" : f.sobran > 0 ? "text-sky-600" : "text-emerald-600"}`}>{f.faltan > 0 ? `faltan ${f.faltan}` : f.sobran > 0 ? `sobran ${f.sobran}` : "justo"}</td>
+                        </tr>
+                      ))}
+                      <tr className="border-t-2 border-slate-200 bg-slate-50 font-semibold">
+                        <td className="px-3 py-2">Total</td>
+                        <td className="px-2 py-2 text-center">{B.registradas}</td><td /><td />
+                        <td className="px-2 py-2 text-center">{B.necesarias}</td>
+                        <td className={`px-2 py-2 text-center ${B.faltan ? "text-red-600" : "text-emerald-600"}`}>{B.faltan ? `faltan ${B.faltan}` : "cubierto"}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </Card>
+            </>
+          );
+        }
         return (
           <>
+            {alertasLibre.length > 0 && (
+              <div className="rounded-xl bg-orange-50 border border-orange-200 px-4 py-3 text-xs text-orange-900">
+                <p className="font-semibold flex items-center gap-2"><AlertTriangle size={14} /> {alertasLibre.length} alerta(s): asistió alguien que tenía el día libre</p>
+                <ul className="mt-2 space-y-0.5 max-h-40 overflow-y-auto">
+                  {alertasLibre.map(a => (
+                    <li key={`${a.c.id}|${a.d.iso}`}>
+                      <strong>{nombreCompleto(a.c)}</strong> <span className="text-orange-700">({seccionDePersona(a.c)} · {a.c.rol})</span> · {DIAS_CORTOS[a.d.idx]} {a.d.num}/{a.d.iso.slice(5, 7)}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {seguimientoNode}
+            {personalNode}
+            {subvista !== "seguimiento" && subvista !== "personal" && (<>
             {filasMes.length > 0 && (
               incumplenMes.length > 0 ? (
                 <div className="rounded-xl bg-red-50 border border-red-100 px-4 py-2.5 text-xs text-red-700 flex items-start gap-2">
@@ -4043,10 +4488,11 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
               ) : (
                 <div className="rounded-xl bg-amber-50 border border-amber-100 px-4 py-2.5 text-xs text-amber-800 flex items-start gap-2">
                   <AlertTriangle size={14} className="shrink-0 mt-0.5" />
-                  <span>Faltan {faltantesMes.total} puesto(s)-día en el mes respecto a la dotación requerida (fila “Faltantes” al pie de la tabla).</span>
+                  <span>Con la gente registrada en la app faltan <strong>{personalMes.faltan} persona(s)</strong> para cubrir todo el mes ({faltantesMes.total} puestos-día sin cubrir). Mira la pestaña “Personas y domingos”.</span>
                 </div>
               )
             )}
+            {calendarioNode}
             {faltantesMes.detalle.length > 0 && sinAsignarMes.length === 0 && (
               <Card className="!p-0 overflow-hidden">
                 <button onClick={() => setVerDetalleFalt(v => !v)} className="w-full flex items-center justify-between px-4 py-3 text-left">
@@ -4146,7 +4592,11 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
                 </div>
               )}
             </Card>
+            {subvista === "grilla" && (
             <Card className="!p-0 overflow-hidden">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2 text-[11px] text-slate-500 border-b border-slate-100 bg-slate-50">
+                <span><strong>T</strong> trabaja · <strong>L</strong> libre · <span className="inline-block rounded bg-orange-400 px-1 text-white font-semibold">!</span> asistió en su día libre</span>
+              </div>
               <div className="overflow-x-auto">
                 <table className="text-sm border-collapse">
                   <thead>
@@ -4180,14 +4630,15 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
                             </td>
                             {diasMes.map((d, i) => {
                               const x = diasSemanaMes(d.lunes, f.c.id)[d.idx];
+                              const alerta = x === "L" && regMesA.has(`${String(f.c.id)}|${d.iso}`);
                               return (
                                 <td key={d.iso} className={`border-b border-slate-100 p-px text-center ${d.idx === 6 ? "bg-amber-50/40" : ""} ${d.idx === 0 ? "border-l border-slate-200" : ""}`}>
                                   <button
                                     onClick={() => alternarMes(f.c.id, i)}
-                                    title={`${nombreCompleto(f.c)} · ${d.iso}`}
+                                    title={alerta ? `⚠ ${nombreCompleto(f.c)} asistió en su día libre (${d.iso})` : `${nombreCompleto(f.c)} · ${d.iso}`}
                                     className={`w-full h-6 rounded text-[10px] font-semibold hover:ring-2 hover:ring-indigo-200
-                                      ${x === "T" ? "bg-emerald-500 text-white" : x === "L" ? "bg-slate-200 text-slate-500" : "border border-dashed border-slate-300 text-slate-300"}`}
-                                  >{x === "T" ? "T" : x === "L" ? "L" : "-"}</button>
+                                      ${alerta ? "bg-orange-400 text-white ring-2 ring-orange-300" : x === "T" ? "bg-emerald-500 text-white" : x === "L" ? "bg-slate-200 text-slate-500" : "border border-dashed border-slate-300 text-slate-300"}`}
+                                  >{alerta ? "!" : x === "T" ? "T" : x === "L" ? "L" : "-"}</button>
                                 </td>
                               );
                             })}
@@ -4220,6 +4671,8 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
                 </table>
               </div>
             </Card>
+            )}
+            </>)}
           </>
         );
       })()}
@@ -4239,10 +4692,9 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
 // ---------------------------------------------------------------------------
 const EXTRAS_POR_DEFECTO = 6;
 function seccionDePersona(c) {
+  if (ROLES_JEFATURA.includes(c.rol)) return "Jefaturas";
+  if (AREA_A_SECCION[c.area]) return AREA_A_SECCION[c.area];
   if (c.linea) return seccionDe(c.linea);
-  if (c.area === "Lavado") return "Lavado de Bandejas";
-  if (c.area === "Selección") return "Selección";
-  if (c.area === "Envasado") return "Envasado";
   return "Sin línea";
 }
 
@@ -4565,7 +5017,13 @@ function AsistenciaApp() {
   const [colaboradoresCrudo, saveColaboradores, loadingColab, errorColab, saveColaboradoresUpsert, _colabAgregarNoUsado, setColaboradoresLocal] = useSharedList("asist-colaboradores");
   // La línea "Túnel Estático y Cámaras" ahora se llama "Túnel Cámara": se corrige al leer.
   const colaboradores = useMemo(
-    () => colaboradoresCrudo.map(c => NOMBRES_ANTIGUOS_LINEA[normTexto(c.linea)] ? { ...c, linea: NOMBRES_ANTIGUOS_LINEA[normTexto(c.linea)] } : c),
+    () => colaboradoresCrudo.map(c => {
+      const l = NOMBRES_ANTIGUOS_LINEA[normTexto(c.linea)];
+      const r = ROLES_ANTIGUOS[normTexto(c.rol)];
+      const lineaFinal = l || c.linea;
+      const aTunel = lineaFinal === "Túnel Cámara" && c.area !== "Túnel Cámara" && !ROLES_JEFATURA.includes(c.rol);
+      return (l || r || aTunel) ? { ...c, ...(l ? { linea: l } : {}), ...(r ? { rol: r } : {}), ...(aTunel ? { area: "Túnel Cámara" } : {}) } : c;
+    }),
     [colaboradoresCrudo]
   );
   const [registros, saveRegistros, loadingReg, errorReg, saveRegistrosUpsert, saveRegistrosAgregar, setRegistrosLocal] = useSharedList("asist-registros", dedupeRegistroPorClavePersona);
@@ -4776,6 +5234,7 @@ function AsistenciaApp() {
               onGuardarPersona={guardarRegistroIndividual}
               guardando={guardando}
               modoJefe={modoJefe}
+              programacion={programacion}
             />
           )}
 
@@ -4816,6 +5275,7 @@ function AsistenciaApp() {
               saveAgregar={saveProgramacionAgregar}
               paradas={paradasLineas}
               saveParadasAgregar={saveParadasAgregar}
+              registros={registros}
               onToast={mostrarToast}
             />
           )}
