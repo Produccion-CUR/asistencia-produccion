@@ -931,13 +931,21 @@ function TablaMensual({ colaboradores, registros, turnoSel, setTurnoSel, areaFil
       );
   }, [colaboradores, registros, turnoSel, areaFiltro, cargoFiltro, lineaFiltro, mesSel]);
 
-  const registrosPorPersonaYFecha = useMemo(() => {
-    const mapa = {};
-    registros.filter(r => r.turno === turnoSel && r.fecha.startsWith(mesSel)).forEach(r => {
-      mapa[`${r.colabId}|${r.fecha}`] = r;
+  // Registros del turno mostrado, y aparte los del mismo mes marcados en otro turno (por si la persona fue cambiada de turno).
+  const { registrosPorPersonaYFecha, registrosOtroTurno } = useMemo(() => {
+    const mapa = {}, otro = {};
+    registros.filter(r => String(r.fecha).startsWith(mesSel)).forEach(r => {
+      const k = `${r.colabId}|${r.fecha}`;
+      if (r.turno === turnoSel) mapa[k] = r;
+      else if (r.estado) otro[k] = r;
     });
-    return mapa;
+    return { registrosPorPersonaYFecha: mapa, registrosOtroTurno: otro };
   }, [registros, turnoSel, mesSel]);
+  // Registro que se muestra en una celda: el del turno; si la persona hoy es de este turno y ese día la marcaron en otro, ese.
+  const registroCelda = (c, fecha) => {
+    const k = `${c.id}|${fecha}`;
+    return registrosPorPersonaYFecha[k] || (c.turnoActual === turnoSel ? registrosOtroTurno[k] : undefined);
+  };
 
   // Se precalculan los datos del mes por persona (para poder filtrar por
   // faltas antes de dibujar), y se aplican ahí mismo la búsqueda y el filtro.
@@ -946,7 +954,7 @@ function TablaMensual({ colaboradores, registros, turnoSel, setTurnoSel, areaFil
     return visibles
       .filter(c => !q || nombreCompleto(c).toLowerCase().includes(q) || String(c.rut || "").toLowerCase().includes(q))
       .map(c => {
-        const registrosPersona = dias.map(d => registrosPorPersonaYFecha[`${c.id}|${d.fecha}`]);
+        const registrosPersona = dias.map(d => registroCelda(c, d.fecha));
         const totalA = registrosPersona.filter(r => r?.estado === "A").length;
         const totalF = registrosPersona.filter(r => r?.estado === "F").length;
         const totalL = registrosPersona.filter(r => r?.estado === "L").length;
@@ -955,7 +963,7 @@ function TablaMensual({ colaboradores, registros, turnoSel, setTurnoSel, areaFil
         return { c, registrosPersona, totalA, totalF, totalL, pctAsist };
       })
       .filter(f => !soloConFaltas || f.totalF >= 2);
-  }, [visibles, dias, registrosPorPersonaYFecha, busqueda, soloConFaltas]);
+  }, [visibles, dias, registrosPorPersonaYFecha, registrosOtroTurno, busqueda, soloConFaltas]);
 
   function cambiarMes(delta) {
     const [a, m] = mesSel.split("-").map(Number);
@@ -1005,7 +1013,7 @@ function TablaMensual({ colaboradores, registros, turnoSel, setTurnoSel, areaFil
           </div>
           <FiltrosCargoLinea colaboradores={colaboradores} cargoFiltro={cargoFiltro} setCargoFiltro={setCargoFiltro} lineaFiltro={lineaFiltro} setLineaFiltro={setLineaFiltro} />
         </div>
-        <p className="text-xs text-slate-400">Haz clic en un día para editarlo en la vista diaria.</p>
+        <p className="text-xs text-slate-400">Haz clic en un día para editarlo en la vista diaria. Borde punteado = marcado cuando la persona estaba en otro turno.</p>
       </div>
 
       <div className="flex flex-wrap items-center gap-3 justify-between">
@@ -1065,15 +1073,16 @@ function TablaMensual({ colaboradores, registros, turnoSel, setTurnoSel, areaFil
                       <p className="text-[10px] text-slate-400 truncate max-w-[200px]">{c.area} · {c.rol}</p>
                     </td>
                     {dias.map(d => {
-                      const r = registrosPorPersonaYFecha[`${c.id}|${d.fecha}`];
+                      const r = registroCelda(c, d.fecha);
                       const e = r ? ESTADO_MAP[r.estado] : null;
+                      const deOtroTurno = !!r && r.turno !== turnoSel;
                       return (
                         <td key={d.fecha} className="border-b border-slate-100 text-center p-0.5">
                           <button
-                            onClick={() => onIrADia(d.fecha)}
-                            title={e ? e.label : "Sin marcar — clic para editar"}
+                            onClick={() => onIrADia(d.fecha, r?.turno)}
+                            title={e ? `${e.label}${deOtroTurno ? ` (marcado en ${r.turno})` : ""}` : "Sin marcar — clic para editar"}
                             className={`w-7 h-7 rounded-md inline-flex items-center justify-center hover:ring-2 hover:ring-indigo-200
-                              ${e ? `${e.light} ${e.texto}` : "text-slate-200 hover:bg-slate-50"}`}
+                              ${e ? `${e.light} ${e.texto}` : "text-slate-200 hover:bg-slate-50"} ${deOtroTurno ? "border border-dashed border-slate-400" : ""}`}
                           >
                             {e ? <e.Icon size={13} /> : <span className="text-xs">·</span>}
                           </button>
@@ -1112,11 +1121,19 @@ function PantallaAsistencia({
   const [vistaTabla, setVistaTabla] = useState("diaria"); // "diaria" | "mensual"
   const [mesSel, setMesSel] = useState(fechaSel.slice(0, 7)); // "YYYY-MM"
 
+  // Turno en el que cada persona quedó marcada ese día. Quien ya tiene asistencia ese día en otro turno
+  // (por ejemplo, porque lo cambiaron de turno después) se ve en el turno donde fue marcado, no en el nuevo.
+  const turnoMarcadoDia = useMemo(() => {
+    const m = new Map();
+    registros.forEach(r => { if (r.estado && String(r.fecha).slice(0, 10) === fechaSel) m.set(String(r.colabId), r.turno); });
+    return m;
+  }, [registros, fechaSel]);
+
   const visibles = useMemo(() => {
     const q = busqueda.trim().toLowerCase();
     return colaboradores
       .filter(c => !ESTADOS_INACTIVOS.includes(c.estadoJefe))
-      .filter(c => c.turnoActual === turnoSel)
+      .filter(c => (turnoMarcadoDia.get(String(c.id)) || c.turnoActual) === turnoSel)
       .filter(c => areaFiltro === "Todos" || c.area === areaFiltro)
       .filter(c => cargoFiltro === "Todos" || c.rol === cargoFiltro)
       .filter(c => lineaFiltro === "Todas" || (lineaFiltro === "Sin línea" ? !c.linea : c.linea === lineaFiltro))
@@ -1126,7 +1143,7 @@ function PantallaAsistencia({
         (a.apellidoMaterno || "").localeCompare(b.apellidoMaterno || "") ||
         (a.nombre || "").localeCompare(b.nombre || "")
       );
-  }, [colaboradores, turnoSel, areaFiltro, cargoFiltro, lineaFiltro, busqueda]);
+  }, [colaboradores, turnoSel, areaFiltro, cargoFiltro, lineaFiltro, busqueda, turnoMarcadoDia]);
 
   function setEstado(colabId, estado) {
     setEstadoLocal(prev => {
@@ -1422,7 +1439,7 @@ function PantallaAsistencia({
           setLineaFiltro={setLineaFiltro}
           mesSel={mesSel}
           setMesSel={setMesSel}
-          onIrADia={(fecha) => { setFechaSel(fecha); setVistaTabla("diaria"); }}
+          onIrADia={(fecha, turno) => { setFechaSel(fecha); if (turno) setTurnoSel(turno); setVistaTabla("diaria"); }}
         />
       )}
 
