@@ -921,7 +921,7 @@ function TablaMensual({ colaboradores, registros, turnoSel, setTurnoSel, areaFil
   const filasConDatos = useMemo(() => {
     const q = busqueda.trim().toLowerCase();
     return visibles
-      .filter(c => !q || nombreCompleto(c).toLowerCase().includes(q) || (c.rut && c.rut.toLowerCase().includes(q)))
+      .filter(c => !q || nombreCompleto(c).toLowerCase().includes(q) || String(c.rut || "").toLowerCase().includes(q))
       .map(c => {
         const registrosPersona = dias.map(d => registrosPorPersonaYFecha[`${c.id}|${d.fecha}`]);
         const totalA = registrosPersona.filter(r => r?.estado === "A").length;
@@ -1097,7 +1097,7 @@ function PantallaAsistencia({
       .filter(c => areaFiltro === "Todos" || c.area === areaFiltro)
       .filter(c => cargoFiltro === "Todos" || c.rol === cargoFiltro)
       .filter(c => lineaFiltro === "Todas" || (lineaFiltro === "Sin línea" ? !c.linea : c.linea === lineaFiltro))
-      .filter(c => !q || nombreCompleto(c).toLowerCase().includes(q) || (c.rut && c.rut.toLowerCase().includes(q)))
+      .filter(c => !q || nombreCompleto(c).toLowerCase().includes(q) || String(c.rut || "").toLowerCase().includes(q))
       .sort((a, b) =>
         (a.apellidoPaterno || "").localeCompare(b.apellidoPaterno || "") ||
         (a.apellidoMaterno || "").localeCompare(b.apellidoMaterno || "") ||
@@ -1582,7 +1582,7 @@ function PantallaIndicadores({ colaboradores, registros }) {
   // Cumplimiento RRHH: de las personas marcadas "No Volver a Llamar", ¿cuántas
   // igual quedaron Activas? Eso es una recontratación en contra de la recomendación.
   const cumplimientoRRHH = useMemo(() => {
-    const marcadosNoVolver = colaboradores.filter(c => (c.recomendacion || "").toLowerCase().includes("no volver"));
+    const marcadosNoVolver = colaboradores.filter(c => String(c.recomendacion || "").toLowerCase().includes("no volver"));
     const incumplimientos = marcadosNoVolver.filter(c => c.estadoJefe === "activo");
     const total = marcadosNoVolver.length;
     const pctCumplimiento = total ? Math.round(((total - incumplimientos.length) / total) * 100) : 100;
@@ -2288,7 +2288,7 @@ function PantallaEstadoLaboral({
   const fileInputRef = useRef(null);
 
   function coincideRecomendacion(c) {
-    const rec = (c.recomendacion || "").trim();
+    const rec = String(c.recomendacion || "").trim();
     if (filtroRecomendacion === "Todas") return true;
     if (filtroRecomendacion === "Sin recomendación") return rec === "";
     return rec.toLowerCase() === filtroRecomendacion.toLowerCase();
@@ -2299,7 +2299,7 @@ function PantallaEstadoLaboral({
     return colaboradores
       .filter(c => filtro === "Todos" || c.estadoJefe === filtro)
       .filter(coincideRecomendacion)
-      .filter(c => !q || nombreCompleto(c).toLowerCase().includes(q) || (c.rut && c.rut.toLowerCase().includes(q)))
+      .filter(c => !q || nombreCompleto(c).toLowerCase().includes(q) || String(c.rut || "").toLowerCase().includes(q))
       .sort((a, b) =>
         (a.apellidoPaterno || "").localeCompare(b.apellidoPaterno || "") ||
         (a.apellidoMaterno || "").localeCompare(b.apellidoMaterno || "") ||
@@ -3063,7 +3063,7 @@ function PantallaEstadoLaboral({
                 </td>
                 <td className="px-4 py-3">
                   {c.recomendacion
-                    ? <span className={`text-xs font-medium rounded-full px-2 py-0.5 ${c.recomendacion.toLowerCase().includes("no") ? "bg-red-100 text-red-700" : "bg-sky-100 text-sky-700"}`}>{c.recomendacion}</span>
+                    ? <span className={`text-xs font-medium rounded-full px-2 py-0.5 ${String(c.recomendacion).toLowerCase().includes("no") ? "bg-red-100 text-red-700" : "bg-sky-100 text-sky-700"}`}>{c.recomendacion}</span>
                     : <span className="text-xs text-slate-300">—</span>}
                 </td>
               </tr>
@@ -3174,7 +3174,7 @@ function PantallaHistorialPorPersona({ colaboradores, registros, historialTurnos
     return colaboradores
       .filter(c => {
         const q = busqueda.toLowerCase();
-        return nombreCompleto(c).toLowerCase().includes(q) || (c.rut && c.rut.toLowerCase().includes(q));
+        return nombreCompleto(c).toLowerCase().includes(q) || String(c.rut || "").toLowerCase().includes(q);
       })
       .sort((a, b) =>
         (a.apellidoPaterno || "").localeCompare(b.apellidoPaterno || "") ||
