@@ -4535,6 +4535,29 @@ function PantallaDotacion({ colaboradores }) {
   );
 }
 
+// Si una pantalla falla, se muestra el error en vez de dejar la página en blanco.
+class ErrorBoundary extends React.Component {
+  constructor(props) { super(props); this.state = { error: null }; }
+  static getDerivedStateFromError(error) { return { error }; }
+  componentDidCatch(error, info) { try { console.error("Error en pantalla:", error, info && info.componentStack); } catch (e) {} }
+  render() {
+    if (!this.state.error) return this.props.children;
+    const e = this.state.error;
+    const detalle = String((e && e.stack) || e).split("\n").slice(0, 6).join("\n");
+    return (
+      <div className="rounded-2xl border border-red-200 bg-red-50 p-5 max-w-2xl">
+        <p className="text-sm font-semibold text-red-800">Esta pantalla tuvo un error</p>
+        <p className="mt-1 text-xs text-red-700">Tus datos no se perdieron. Envía una captura de este mensaje para poder corregirlo.</p>
+        <pre className="mt-3 whitespace-pre-wrap break-words rounded-lg bg-white border border-red-100 p-3 text-[11px] text-slate-700 max-h-48 overflow-auto">{String((e && e.message) || e)}{"\n\n"}{detalle}</pre>
+        <div className="mt-3 flex gap-2">
+          <button onClick={() => this.setState({ error: null })} className="rounded-lg bg-slate-900 text-white px-3 py-1.5 text-xs font-medium">Reintentar</button>
+          <button onClick={() => window.location.reload()} className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700">Recargar la página</button>
+        </div>
+      </div>
+    );
+  }
+}
+
 // ---------------------------------------------------------------------------
 // APP PRINCIPAL
 // ---------------------------------------------------------------------------
@@ -4735,6 +4758,7 @@ function AsistenciaApp() {
         )}
 
         <main className={`p-4 sm:p-8 ${vista === "programacion" || vista === "estadoLaboral" || vista === "dotacion" ? "max-w-full" : "max-w-6xl"} ${modoJefe ? "" : "mx-auto"}`}>
+        <ErrorBoundary key={vista}>
           {vista === "asistencia" && (
             <PantallaAsistencia
               colaboradores={colaboradores}
@@ -4805,6 +4829,7 @@ function AsistenciaApp() {
               notas={notas}
             />
           )}
+        </ErrorBoundary>
         </main>
       </div>
 
