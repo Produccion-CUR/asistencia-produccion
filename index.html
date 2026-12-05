@@ -1171,12 +1171,12 @@ function PantallaAsistencia({
         .map(r => ({ r, c: porId.get(String(r.colabId)) }))
         .sort((a, b) => (a.c ? (a.c.apellidoPaterno || "") : "~").localeCompare(b.c ? (b.c.apellidoPaterno || "") : "~") || (a.c?.nombre || "").localeCompare(b.c?.nombre || ""))
         .forEach(({ r, c }) => filas.push([
-          fechaExcel, t.label, c?.rut || "", c ? nombreCompleto(c) : "(colaborador eliminado)", c?.area || "", c?.linea || "", c?.rol || "",
+          fechaExcel, t.label, c?.rut || "", c ? nombreCompleto(c) : "(colaborador eliminado)", c?.area || "", c?.rol || "",
           nombreSup(c), ESTADO_MAP[r.estado]?.label || r.estado, parseComentarios(r.obs).join(" | "),
         ]));
     });
-    const hoja = XLSX.utils.aoa_to_sheet([["Fecha", "Turno", "RUT", "Colaborador", "Área", "Línea", "Cargo", "Supervisor", "Estado", "Comentarios"], ...filas]);
-    hoja["!cols"] = [{ wch: 11 }, { wch: 7 }, { wch: 13 }, { wch: 32 }, { wch: 12 }, { wch: 26 }, { wch: 22 }, { wch: 26 }, { wch: 12 }, { wch: 40 }];
+    const hoja = XLSX.utils.aoa_to_sheet([["Fecha", "Turno", "RUT", "Colaborador", "Área", "Cargo", "Supervisor", "Estado", "Comentarios"], ...filas]);
+    hoja["!cols"] = [{ wch: 11 }, { wch: 7 }, { wch: 13 }, { wch: 32 }, { wch: 14 }, { wch: 22 }, { wch: 26 }, { wch: 12 }, { wch: 40 }];
     const resumenFilas = TURNOS.map(t => {
       const rs = delDia.filter(r => r.turno === t.key);
       const cnt = (k) => rs.filter(r => r.estado === k).length;
@@ -3378,7 +3378,7 @@ function domingosTrabajadosOtros(colabId, mes, programacion, excluirSemana) {
 
 // `demandaDe(iso)` (opcional) = puestos que necesita el grupo ese día (ya sin las líneas paradas).
 // Con eso los descansos se reparten hacia los días de menor demanda y los domingos hacia los de mayor.
-function generarSemana({ personas, semana, libres, programacion, variante, demandaDe }) {
+function generarSemana({ personas, semana, libres, programacion, variante, demandaDe, desdeIdx = 0, fijos = null }) {
   const resultado = {};
   const N = personas.length;
   if (N === 0) return resultado;
@@ -3411,9 +3411,13 @@ function generarSemana({ personas, semana, libres, programacion, variante, deman
   const demanda = [0, 1, 2, 3, 4, 5].map(d => (demandaDe ? demandaDe(sumarDiasISO(semana, d)) : 0));
   const carga = [N, N, N, N, N, N];
   const libresPorPersona = Math.max(1, libres);
+  // Días anteriores a `desdeIdx` quedan como estaban (fijos): solo cuentan los libres que ya tenían.
+  const fijoDe = (p) => (fijos && fijos[String(p.id)]) || "-------";
+  // Si algún día anterior no tiene turno cargado, se asume que su libre de esa semana ya se resolvió fuera de la app.
+  const libresFijos = (p) => { const f = fijoDe(p).slice(0, Math.min(desdeIdx, 6)); return f.includes("-") ? 99 : f.split("").filter(x => x === "L").length; };
   const pendientes = personas.map(p => ({
     p,
-    necesita: trabajaDomingo.has(String(p.id)) ? libresPorPersona : libresPorPersona - 1,
+    necesita: Math.max(0, (trabajaDomingo.has(String(p.id)) ? libresPorPersona : libresPorPersona - 1) - libresFijos(p)),
     azar: rnd(),
   })).sort((a, b) => (b.necesita - a.necesita) || (a.azar - b.azar));
 
@@ -3421,7 +3425,7 @@ function generarSemana({ personas, semana, libres, programacion, variante, deman
     const elegidos = [];
     for (let k = 0; k < necesita; k++) {
       let mejor = -1, mejorPuntaje = -Infinity;
-      for (let d = 0; d < 6; d++) {
+      for (let d = desdeIdx; d < 6; d++) {
         if (elegidos.includes(d)) continue;
         // Descansa donde más sobra gente respecto de la demanda; si ya tiene un libre, se favorece que sea contiguo.
         const contiguo = elegidos.some(e => Math.abs(e - d) === 1) ? 0.75 : 0;
@@ -3433,8 +3437,11 @@ function generarSemana({ personas, semana, libres, programacion, variante, deman
       carga[mejor]--;
     }
     let dias = "";
-    for (let d = 0; d < 6; d++) dias += elegidos.includes(d) ? "L" : "T";
+    const fijo = fijoDe(p);
+    for (let d = 0; d < 6; d++) dias += d < desdeIdx ? (fijo[d] === "T" || fijo[d] === "L" ? fijo[d] : "-") : (elegidos.includes(d) ? "L" : "T");
     dias += trabajaDomingo.has(String(p.id)) ? "T" : "L";
+    // Si ya no queda ningún día de lunes a sábado para dar su libre, lo toma el domingo.
+    if (!dias.includes("L") && !dias.includes("-")) dias = dias.slice(0, 6) + "L";
     resultado[String(p.id)] = dias;
   });
   return resultado;
@@ -3507,6 +3514,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
   const [subvista, setSubvista] = useState("calendario"); // "calendario" | "seguimiento" | "grilla"
   const [diaSel, setDiaSel] = useState(null);
   const [soloNovedades, setSoloNovedades] = useState(true);
+  const [desdeMes, setDesdeMes] = useState("");
 
   // Líneas paradas por día (clave "<turno>|<fecha>"). Lo editado y aún sin guardar vive en paradasDraft.
   const paradasGuardadas = useMemo(() => {
@@ -3662,11 +3670,13 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
   }, [mesSel, turnoSel, cargando]);
 
   const diasSemanaMes = (sem, id) => borradorMes[`${sem}|${id}`] || "-------";
+  // Fecha desde la que se genera el mes: hoy si estás en este mes; si no, el día 1.
+  const desdeEf = (desdeMes && desdeMes.slice(0, 7) === mesSel) ? desdeMes : (today().slice(0, 7) === mesSel ? today() : `${mesSel}-01`);
 
   const filasMes = useMemo(() => personasMes.map(c => {
     const textos = semanasMes.map(sem => diasSemanaMes(sem, c.id));
     const faltaLibre = textos.some(t => !t.includes("-") && !t.includes("L"));
-    const sinAsignar = textos.reduce((acc, t) => acc + t.split("").filter(x => x === "-").length, 0);
+    const sinAsignar = diasMes.filter(d => d.iso >= desdeEf && diasSemanaMes(d.lunes, c.id)[d.idx] === "-").length;
     const domingos = semanasMes.reduce((acc, sem, i) => acc + (mesDelDomingo(sem) === mesSel && textos[i][6] === "T" ? 1 : 0), 0);
     const libresMes = diasMes.filter(d => diasSemanaMes(d.lunes, c.id)[d.idx] === "L").length;
     return { c, faltaLibre, sinAsignar, domingos, libresMes, excede: domingos > MAX_DOMINGOS_MES, cumple: !faltaLibre && domingos <= MAX_DOMINGOS_MES };
@@ -3698,6 +3708,8 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
       if (!cont.has(k)) cont.set(k, new Array(n).fill(0));
       diasMes.forEach((d, i) => { if (diasSemanaMes(d.lunes, c.id)[d.idx] === "T") cont.get(k)[i]++; });
     });
+    // Días en que casi nadie tiene turno cargado (por ejemplo, antes de la fecha de inicio): no cuentan como faltante.
+    const sinProg = diasMes.map(d => personasMes.length > 0 && personasMes.filter(c => diasSemanaMes(d.lunes, c.id)[d.idx] === "-").length > personasMes.length / 2);
     const claves = new Set(cont.keys());
     seccionesVisibles(personasMes).forEach(sec => rolesDeSeccion(sec, turnoSel).forEach(r => claves.add(`${sec}|${r}`)));
     const res = new Array(n).fill(0);
@@ -3712,15 +3724,15 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
       requerido += req;
       const c = cont.get(k) || new Array(n).fill(0);
       const porDia = new Array(n).fill(0);
-      for (let i = 0; i < n; i++) { porDia[i] = Math.max(0, demandaSeccionRol(sec, rol, turnoSel, diasMes[i].iso, esParada) - c[i]); res[i] += porDia[i]; }
+      for (let i = 0; i < n; i++) { porDia[i] = sinProg[i] ? 0 : Math.max(0, demandaSeccionRol(sec, rol, turnoSel, diasMes[i].iso, esParada) - c[i]); res[i] += porDia[i]; }
       const total = porDia.reduce((a, x) => a + x, 0);
-      const reqDias = diasMes.map(d => demandaSeccionRol(sec, rol, turnoSel, d.iso, esParada));
+      const reqDias = diasMes.map((d, i) => sinProg[i] ? 0 : demandaSeccionRol(sec, rol, turnoSel, d.iso, esParada));
       reqDias.forEach((v, i) => { reqPorDia[i] += v; });
       porClave.push({ sec, rol, reqDias, trabDias: c, faltaDias: porDia });
       if (total > 0) detalle.push({ sec, rol, req, personas: personasMes.filter(p => seccionDePersona(p) === sec && (p.rol || "—") === rol).length, porDia, total, maximo: Math.max(...porDia) });
     });
     detalle.sort((a, b) => b.total - a.total);
-    return { porDia: res, requerido, total: res.reduce((a, x) => a + x, 0), detalle, porClave, reqPorDia };
+    return { porDia: res, requerido, total: res.reduce((a, x) => a + x, 0), detalle, porClave, reqPorDia, sinProg };
   }, [personasMes, borradorMes, diasMes, turnoSel, lineaFiltro, areaFiltro, paradasDraft, paradasGuardadas]);
 
   // Personas necesarias vs. registradas (por sección y cargo). parFn(linea, iso) -> true si la línea está parada.
@@ -3737,9 +3749,9 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
     claves.forEach(k => {
       const [sec, rol] = k.split("|");
       if (!demandaSeccionRol(sec, rol, turnoSel, null, null)) return;
-      const D = diasMes.map(d => demandaSeccionRol(sec, rol, turnoSel, d.iso, parFn));
+      const D = diasMes.map((d, i) => faltantesMes.sinProg[i] ? 0 : demandaSeccionRol(sec, rol, turnoSel, d.iso, parFn));
       const porSemana = new Map();
-      diasMes.forEach((d, i) => { const g = porSemana.get(d.lunes) || { suma: 0, n: 0 }; g.suma += D[i]; g.n++; porSemana.set(d.lunes, g); });
+      diasMes.forEach((d, i) => { if (faltantesMes.sinProg[i]) return; const g = porSemana.get(d.lunes) || { suma: 0, n: 0 }; g.suma += D[i]; g.n++; porSemana.set(d.lunes, g); });
       const nSem = Math.max(0, ...[...porSemana.values()].map(g => Math.ceil((g.suma / g.n) * 7 / 6)));
       const sumaDom = diasMes.reduce((a, d, i) => a + (d.idx === 6 ? D[i] : 0), 0);
       const nDom = Math.ceil(sumaDom / MAX_DOMINGOS_MES);
@@ -3750,7 +3762,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
     filas.sort((a, b) => ORDEN_SECCIONES.indexOf(a.sec) - ORDEN_SECCIONES.indexOf(b.sec) || b.faltan - a.faltan);
     return { filas, faltan: filas.reduce((a, f) => a + f.faltan, 0), necesarias: filas.reduce((a, f) => a + f.necesarias, 0), registradas: filas.reduce((a, f) => a + f.registradas, 0) };
   };
-  const personalMes = useMemo(() => calcPersonal(esParada), [colaboradores, turnoSel, diasMes, paradasDraft, paradasGuardadas]);
+  const personalMes = useMemo(() => calcPersonal(esParada), [colaboradores, turnoSel, diasMes, paradasDraft, paradasGuardadas, faltantesMes]);
   // Recomendación: ¿qué líneas conviene cerrar los domingos para necesitar menos gente?
   const recomendacion = useMemo(() => {
     const domingos = new Set(diasMes.filter(d => d.idx === 6).map(d => d.iso));
@@ -3779,7 +3791,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
       actual = mejor.r;
     }
     return { base, porLinea, plan, final: actual };
-  }, [personalMes, colaboradores, turnoSel, diasMes, paradasDraft, paradasGuardadas]);
+  }, [personalMes, colaboradores, turnoSel, diasMes, paradasDraft, paradasGuardadas, faltantesMes]);
   function cerrarDomingos(lineas) {
     setParadasDraft(p => {
       const n = { ...p };
@@ -3807,8 +3819,16 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
     const grupos = new Map();
     personasMes.forEach(c => { const k = `${seccionDePersona(c)}|${c.rol || ""}`; if (!grupos.has(k)) grupos.set(k, []); grupos.get(k).push(c); });
     semanasMes.forEach(sem => {
+      // Semanas que terminan antes de la fecha de inicio: no se tocan (solo cuentan para los domingos).
+      if (sumarDiasISO(sem, 6) < desdeEf) {
+        personasMes.forEach(c => { const dias = nuevo[`${sem}|${c.id}`]; if (dias) prog.push({ semana: sem, colabId: c.id, dias }); });
+        return;
+      }
+      const desdeIdx = desdeEf > sem ? (fechaDeISO(desdeEf).getDay() + 6) % 7 : 0;
       grupos.forEach((miembros, k) => {
-        const res = generarSemana({ personas: miembros, semana: sem, libres, programacion: prog, variante: `${varianteMes + 1}|${k}`, demandaDe: demandaDeGrupo(k) });
+        const fijos = {};
+        miembros.forEach(c => { fijos[String(c.id)] = nuevo[`${sem}|${c.id}`] || "-------"; });
+        const res = generarSemana({ personas: miembros, semana: sem, libres, programacion: prog, variante: `${varianteMes + 1}|${k}`, demandaDe: demandaDeGrupo(k), desdeIdx, fijos });
         miembros.forEach(c => {
           const dias = res[String(c.id)];
           nuevo[`${sem}|${c.id}`] = dias;
@@ -3864,7 +3884,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
     if (sinAsignarMes.length > 0) { onToast(`Faltan días por asignar en ${sinAsignarMes.length} persona(s). Usa "Generar mes".`, "error"); return; }
     if (incumplenMes.length > 0) { onToast(`No se puede guardar: ${incumplenMes.length} persona(s) no cumplen las reglas (marcadas en rojo).`, "error"); return; }
     const items = [];
-    semanasMes.forEach(sem => personasMes.forEach(c => items.push({ id: `${sem}|${c.id}`, semana: sem, colabId: c.id, turno: turnoSel, dias: diasSemanaMes(sem, c.id) })));
+    semanasMes.forEach(sem => personasMes.forEach(c => { const dias = diasSemanaMes(sem, c.id); if (dias !== "-------") items.push({ id: `${sem}|${c.id}`, semana: sem, colabId: c.id, turno: turnoSel, dias }); }));
     const ids = new Set(items.map(i => i.id));
     const completo = [...programacion.filter(r => !ids.has(String(r.id))), ...items];
     setGuardando(true);
@@ -3887,23 +3907,68 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
 
   function descargarExcelMes() {
     if (typeof XLSX === "undefined") { onToast("No se pudo cargar el generador de Excel.", "error"); return; }
-    const enc = ["Colaborador", "RUT", "Línea", "Cargo", ...diasMes.map(d => `${DIAS_CORTOS[d.idx]} ${d.num}`), "Días libres", "Domingos"];
-    const datos = filasMes.map(({ c, domingos, libresMes }) => [
-      nombreCompleto(c), c.rut || "", c.linea || "", c.rol || "",
-      ...diasMes.map(d => { const x = diasSemanaMes(d.lunes, c.id)[d.idx]; return x === "T" ? "T" : x === "L" ? "L" : ""; }),
-      libresMes, domingos,
+    const fmt = (iso) => `${iso.slice(8)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}`;
+    const nombreDiaLargo = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"];
+    const encDia = (d) => `${d.idx === 6 ? "DOM" : DIAS_CORTOS[d.idx]} ${d.num}`;
+    const textoDia = (c, d) => { const x = diasSemanaMes(d.lunes, c.id)[d.idx]; return x === "T" ? "Trabaja" : x === "L" ? "Libre" : ""; };
+    const orden = [...filasMes].sort((a, b) =>
+      ORDEN_SECCIONES.indexOf(seccionDePersona(a.c)) - ORDEN_SECCIONES.indexOf(seccionDePersona(b.c)) ||
+      (ROLES.indexOf(a.c.rol) < 0 ? 999 : ROLES.indexOf(a.c.rol)) - (ROLES.indexOf(b.c.rol) < 0 ? 999 : ROLES.indexOf(b.c.rol)) ||
+      nombreCompleto(a.c).localeCompare(nombreCompleto(b.c)));
+
+    // Hoja 1: quién trabaja cada día (una fila por persona, ordenada por sección y cargo).
+    const enc = ["Sección", "Cargo", "Colaborador", "RUT", ...diasMes.map(encDia), "Días que trabaja", "Días libres", "Domingos que trabaja"];
+    const datos = orden.map(({ c, domingos, libresMes }) => {
+      const trabaja = diasMes.filter(d => diasSemanaMes(d.lunes, c.id)[d.idx] === "T").length;
+      return [seccionDePersona(c), c.rol || "", nombreCompleto(c), c.rut || "", ...diasMes.map(d => textoDia(c, d)), trabaja, libresMes, `${domingos} de ${MAX_DOMINGOS_MES}`];
+    });
+    const hoja = XLSX.utils.aoa_to_sheet([enc, ...datos]);
+    hoja["!cols"] = [{ wch: 20 }, { wch: 24 }, { wch: 34 }, { wch: 13 }, ...diasMes.map(() => ({ wch: 8 })), { wch: 16 }, { wch: 12 }, { wch: 20 }];
+    hoja["!autofilter"] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: datos.length, c: enc.length - 1 } }) };
+
+    // Hoja 2: cómo queda cada día (requerido, trabajan, faltan).
+    const encCob = ["Fecha", "Día", "Puestos requeridos", "Personas que trabajan", "Personas que descansan", "Puestos sin cubrir", "Estado", "Líneas paradas"];
+    const datosCob = diasMes.map((d, i) => {
+      const trab = dotacionMes[i];
+      const sin = faltantesMes.sinProg[i];
+      return [fmt(d.iso), nombreDiaLargo[d.idx], sin ? "" : faltantesMes.reqPorDia[i], sin ? "" : trab, sin ? "" : filasMes.length - trab, sin ? "" : faltantesMes.porDia[i],
+        sin ? "Sin turno cargado" : faltantesMes.porDia[i] === 0 ? "Cubierto" : `Faltan ${faltantesMes.porDia[i]}`, paradasDe(turnoSel, d.iso).join(", ")];
+    });
+    const hojaCob = XLSX.utils.aoa_to_sheet([encCob, ...datosCob]);
+    hojaCob["!cols"] = [{ wch: 12 }, { wch: 12 }, { wch: 18 }, { wch: 22 }, { wch: 22 }, { wch: 18 }, { wch: 18 }, { wch: 40 }];
+
+    // Hoja 3: cuántas personas faltan por sección y cargo.
+    const encP = ["Sección", "Cargo", "Personas registradas", "Personas necesarias", "Faltan / sobran", "Puestos-día sin cubrir en el mes"];
+    const sinCubrir = new Map(faltantesMes.detalle.map(f => [`${f.sec}|${f.rol}`, f.total]));
+    const datosP = personalMes.filas.map(f => [f.sec, f.rol, f.registradas, f.necesarias, f.faltan > 0 ? `Faltan ${f.faltan}` : f.sobran > 0 ? `Sobran ${f.sobran}` : "Justo", sinCubrir.get(`${f.sec}|${f.rol}`) || 0]);
+    datosP.push(["TOTAL", "", personalMes.registradas, personalMes.necesarias, personalMes.faltan > 0 ? `Faltan ${personalMes.faltan}` : "Cubierto", faltantesMes.total]);
+    const hojaP = XLSX.utils.aoa_to_sheet([encP, ...datosP]);
+    hojaP["!cols"] = [{ wch: 22 }, { wch: 26 }, { wch: 20 }, { wch: 20 }, { wch: 16 }, { wch: 30 }];
+
+    // Hoja 4: alertas de asistencia en día libre.
+    const encA = ["Fecha", "Día", "Colaborador", "Sección", "Cargo", "Alerta"];
+    const datosA = alertasLibre.map(a => [fmt(a.d.iso), nombreDiaLargo[a.d.idx], nombreCompleto(a.c), seccionDePersona(a.c), a.c.rol || "", "Asistió en su día libre"]);
+    const hojaA = XLSX.utils.aoa_to_sheet([encA, ...(datosA.length ? datosA : [["", "", "Sin alertas", "", "", ""]])]);
+    hojaA["!cols"] = [{ wch: 12 }, { wch: 12 }, { wch: 34 }, { wch: 20 }, { wch: 24 }, { wch: 26 }];
+
+    // Hoja 5: explicación.
+    const hojaL = XLSX.utils.aoa_to_sheet([
+      ["Turnos del mes", `${etiquetaTurno(TURNOS.find(t => t.key === turnoSel), colaboradores)} · ${mesSel}`],
+      ["Generado desde", fmt(desdeEf)],
+      [],
+      ["Hoja", "Qué muestra"],
+      ["Turnos", "Una fila por persona. “Trabaja” = va ese día, “Libre” = descansa, vacío = sin turno cargado. Se puede filtrar por sección o cargo."],
+      ["Cobertura por día", "Para cada fecha: cuántos puestos se necesitan, cuántas personas trabajan y cuántos puestos quedan sin cubrir."],
+      ["Personas por cargo", "Cuántas personas hay registradas, cuántas se necesitan para dar 1 libre por semana y máx. " + MAX_DOMINGOS_MES + " domingos, y cuántas faltan."],
+      ["Alertas", "Personas que asistieron un día en que tenían el libre programado."],
     ]);
-    const pie = ["Dotación", "", "", "", ...dotacionMes, "", ""];
-    const faltan = ["Faltantes", "", "", "", ...faltantesMes.porDia, "", ""];
-    const paradasFila = ["Líneas paradas", "", "", "", ...diasMes.map(d => paradasDe(turnoSel, d.iso).join(", ")), "", ""];
-    const hoja = XLSX.utils.aoa_to_sheet([enc, ...datos, pie, faltan, paradasFila]);
-    hoja["!cols"] = [{ wch: 32 }, { wch: 13 }, { wch: 26 }, { wch: 22 }, ...diasMes.map(() => ({ wch: 6 })), { wch: 11 }, { wch: 10 }];
+    hojaL["!cols"] = [{ wch: 22 }, { wch: 110 }];
     const libro = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(libro, hoja, `${turnoSel} ${mesSel}`);
-    const encF = ["Sección", "Cargo", "Requerido por día", "Personas", "Puestos-día faltantes", ...diasMes.map(d => `${DIAS_CORTOS[d.idx]} ${d.num}`)];
-    const hojaF = XLSX.utils.aoa_to_sheet([encF, ...faltantesMes.detalle.map(f => [f.sec, f.rol, f.req, f.personas, f.total, ...f.porDia.map(n => n || "")])]);
-    hojaF["!cols"] = [{ wch: 20 }, { wch: 24 }, { wch: 16 }, { wch: 10 }, { wch: 20 }, ...diasMes.map(() => ({ wch: 6 }))];
-    XLSX.utils.book_append_sheet(libro, hojaF, "Faltantes por cargo");
+    XLSX.utils.book_append_sheet(libro, hoja, "Turnos");
+    XLSX.utils.book_append_sheet(libro, hojaCob, "Cobertura por día");
+    XLSX.utils.book_append_sheet(libro, hojaP, "Personas por cargo");
+    XLSX.utils.book_append_sheet(libro, hojaA, "Alertas");
+    XLSX.utils.book_append_sheet(libro, hojaL, "Leyenda");
     XLSX.writeFile(libro, `turnos_${turnoSel}_${mesSel}.xlsx`);
   }
 
@@ -4060,12 +4125,17 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
           </label>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <label className="flex items-center gap-1.5 text-xs text-slate-600" title="Los días anteriores a esta fecha no se modifican">
+            Desde
+            <input type="date" value={desdeEf} min={`${mesSel}-01`} max={`${mesSel}-${String(ultimoDiaMes).padStart(2, "0")}`}
+              onChange={e => e.target.value && setDesdeMes(e.target.value)} className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs" />
+          </label>
           <button
             onClick={generarMes}
             disabled={personasMes.length === 0}
             className="rounded-xl bg-indigo-600 disabled:opacity-50 text-white px-3.5 py-2 text-xs font-medium hover:bg-indigo-700 flex items-center gap-1.5"
           >
-            <CalendarDays size={14} /> {varianteMes > 0 || sinGuardarMes ? "Volver a generar mes" : "Generar mes"}
+            <CalendarDays size={14} /> {varianteMes > 0 || sinGuardarMes ? "Volver a generar mes" : "Generar mes"} desde {desdeEf.slice(8)}/{desdeEf.slice(5, 7)}
           </button>
           <button
             onClick={guardarMes}
@@ -4211,7 +4281,8 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
                       const { d, i } = c;
                       const falta = faltantesMes.porDia[i], req = faltantesMes.reqPorDia[i], trab = dotacionMes[i];
                       const ratio = req > 0 ? falta / req : 0;
-                      const tono = sinGenerar ? "bg-slate-50 border-slate-200 text-slate-500"
+                      const sinTurno = sinGenerar || faltantesMes.sinProg[i];
+                      const tono = sinTurno ? "bg-slate-50 border-slate-200 text-slate-500"
                         : falta === 0 ? "bg-emerald-50 border-emerald-200 text-emerald-800"
                         : ratio <= 0.05 ? "bg-amber-50 border-amber-200 text-amber-800"
                         : "bg-red-50 border-red-200 text-red-800";
@@ -4224,7 +4295,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
                             {nPar > 0 && <span className="text-[9px] rounded bg-white/70 px-1" title={`${nPar} línea(s) parada(s)`}>⏸ {nPar}</span>}
                           </div>
                           <p className="text-[10px] leading-tight mt-0.5">{trab} trabajan</p>
-                          <p className="text-[10px] leading-tight font-semibold">{sinGenerar ? "—" : falta === 0 ? "✓ cubierto" : `faltan ${falta}`}</p>
+                          <p className="text-[10px] leading-tight font-semibold">{sinTurno ? "sin turno" : falta === 0 ? "✓ cubierto" : `faltan ${falta}`}</p>
                         </button>
                       );
                     })}
