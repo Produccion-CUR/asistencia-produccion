@@ -3365,6 +3365,9 @@ function PantallaHistorialPorPersona({ colaboradores, registros, historialTurnos
 // ---------------------------------------------------------------------------
 const DIAS_CORTOS = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
 const MAX_DOMINGOS_MES = 2;
+const MAX_DIAS_SEGUIDOS = 6; // nadie trabaja 7 días seguidos: el libre llega antes de completar la semana
+// Días seguidos trabajados al final de un texto de semana (de domingo hacia atrás).
+function corridaFinal(texto) { let n = 0; const t = String(texto || ""); for (let i = t.length - 1; i >= 0 && t[i] === "T"; i--) n++; return n; }
 
 function fechaDeISO(iso) { const [y, m, d] = iso.split("-").map(Number); return new Date(y, m - 1, d); }
 function sumarDiasISO(iso, n) { const d = fechaDeISO(iso); d.setDate(d.getDate() + n); return fechaLocalISO(d); }
@@ -3395,7 +3398,7 @@ function domingosTrabajadosOtros(colabId, mes, programacion, excluirSemana) {
 
 // `demandaDe(iso)` (opcional) = puestos que necesita el grupo ese día (ya sin las líneas paradas).
 // Con eso los descansos se reparten hacia los días de menor demanda y los domingos hacia los de mayor.
-function generarSemana({ personas, semana, libres, programacion, variante, demandaDe, desdeIdx = 0, fijos = null }) {
+function generarSemana({ personas, semana, libres, programacion, variante, demandaDe, desdeIdx = 0, fijos = null, corridaPrevia = null }) {
   const resultado = {};
   const N = personas.length;
   if (N === 0) return resultado;
@@ -3432,21 +3435,30 @@ function generarSemana({ personas, semana, libres, programacion, variante, deman
   const fijoDe = (p) => (fijos && fijos[String(p.id)]) || "-------";
   // Si algún día anterior no tiene turno cargado, se asume que su libre de esa semana ya se resolvió fuera de la app.
   const libresFijos = (p) => { const f = fijoDe(p).slice(0, Math.min(desdeIdx, 6)); return f.includes("-") ? 99 : f.split("").filter(x => x === "L").length; };
-  const pendientes = personas.map(p => ({
-    p,
-    necesita: Math.max(0, (trabajaDomingo.has(String(p.id)) ? libresPorPersona : libresPorPersona - 1) - libresFijos(p)),
-    azar: rnd(),
-  })).sort((a, b) => (b.necesita - a.necesita) || (a.azar - b.azar));
+  // Regla de los 7 días: con r días seguidos trabajados al cierre de la semana anterior, el primer libre
+  // debe caer a más tardar en el día (6 - r) (0 = lunes). El domingo libre solo sirve si r = 0.
+  const limiteLibre = (p) => Math.max(0, MAX_DIAS_SEGUIDOS - ((corridaPrevia && corridaPrevia[String(p.id)]) || 0));
+  const pendientes = personas.map(p => {
+    const base = Math.max(0, (trabajaDomingo.has(String(p.id)) ? libresPorPersona : libresPorPersona - 1) - libresFijos(p));
+    const obligaLibre = limiteLibre(p) < 6 || trabajaDomingo.has(String(p.id));
+    return {
+      p,
+      necesita: libresFijos(p) > 0 ? base : Math.max(base, obligaLibre ? 1 : 0),
+      limite: limiteLibre(p),
+      azar: rnd(),
+    };
+  }).sort((a, b) => (b.necesita - a.necesita) || (a.limite - b.limite) || (a.azar - b.azar));
 
-  pendientes.forEach(({ p, necesita }) => {
+  pendientes.forEach(({ p, necesita, limite }) => {
     const elegidos = [];
     for (let k = 0; k < necesita; k++) {
       let mejor = -1, mejorPuntaje = -Infinity;
-      for (let d = desdeIdx; d < 6; d++) {
+      const tope = k === 0 ? Math.max(desdeIdx, Math.min(limite, 5)) : 5; // el primer libre respeta el límite
+      for (let d = desdeIdx; d <= tope; d++) {
         if (elegidos.includes(d)) continue;
         // Descansa donde más sobra gente respecto de la demanda; si ya tiene un libre, se favorece que sea contiguo.
         const contiguo = elegidos.some(e => Math.abs(e - d) === 1) ? 0.75 : 0;
-        const puntaje = (carga[d] - demanda[d]) + contiguo + rnd() * 0.1;
+        const puntaje = (carga[d] - demanda[d]) + contiguo + rnd() * 0.1 + d * 0.05; // un libre más tarde deja más holgura a la semana siguiente
         if (puntaje > mejorPuntaje) { mejorPuntaje = puntaje; mejor = d; }
       }
       if (mejor < 0) break;
@@ -3690,14 +3702,26 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
   // Fecha desde la que se genera el mes: hoy si estás en este mes; si no, el día 1.
   const desdeEf = (desdeMes && desdeMes.slice(0, 7) === mesSel) ? desdeMes : (today().slice(0, 7) === mesSel ? today() : `${mesSel}-01`);
 
+  // Semana (7 letras) guardada para la semana anterior a `sem` (para continuar la cuenta de días seguidos).
+  const progPorSemanaPersona = useMemo(() => { const m = new Map(); programacion.forEach(r => m.set(`${r.semana}|${r.colabId}`, String(r.dias || ""))); return m; }, [programacion]);
+  const textoSemanaPrevia = (sem, id) => progPorSemanaPersona.get(`${sumarDiasISO(sem, -7)}|${id}`) || "";
+
   const filasMes = useMemo(() => personasMes.map(c => {
     const textos = semanasMes.map(sem => diasSemanaMes(sem, c.id));
     const faltaLibre = textos.some(t => !t.includes("-") && !t.includes("L"));
+    // Días seguidos trabajando (cruzando semanas, partiendo desde el cierre de la semana anterior al mes).
+    let corrida = corridaFinal(textoSemanaPrevia(semanasMes[0], c.id)), maxSeguidos = corrida, finMax = -1;
+    textos.join("").split("").forEach((x, i) => {
+      corrida = x === "T" ? corrida + 1 : 0;
+      if (corrida > maxSeguidos) { maxSeguidos = corrida; finMax = i; }
+    });
+    const exceSeguidos = maxSeguidos > MAX_DIAS_SEGUIDOS;
+    const finRunISO = finMax >= 0 ? sumarDiasISO(semanasMes[0], finMax) : "";
     const sinAsignar = diasMes.filter(d => d.iso >= desdeEf && diasSemanaMes(d.lunes, c.id)[d.idx] === "-").length;
     const domingos = semanasMes.reduce((acc, sem, i) => acc + (mesDelDomingo(sem) === mesSel && textos[i][6] === "T" ? 1 : 0), 0);
     const libresMes = diasMes.filter(d => diasSemanaMes(d.lunes, c.id)[d.idx] === "L").length;
-    return { c, faltaLibre, sinAsignar, domingos, libresMes, excede: domingos > MAX_DOMINGOS_MES, cumple: !faltaLibre && domingos <= MAX_DOMINGOS_MES };
-  }), [personasMes, borradorMes, semanasMes, diasMes, mesSel]);
+    return { c, faltaLibre, sinAsignar, domingos, libresMes, maxSeguidos, exceSeguidos, finRunISO, excede: domingos > MAX_DOMINGOS_MES, cumple: !faltaLibre && domingos <= MAX_DOMINGOS_MES && !exceSeguidos };
+  }), [personasMes, borradorMes, semanasMes, diasMes, mesSel, progPorSemanaPersona]);
 
   // Alertas: personas que asistieron un día que tenían programado libre.
   const regMesA = useMemo(() => {
@@ -3769,8 +3793,13 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
       const D = diasMes.map((d, i) => faltantesMes.sinProg[i] ? 0 : demandaSeccionRol(sec, rol, turnoSel, d.iso, parFn));
       const porSemana = new Map();
       diasMes.forEach((d, i) => { if (faltantesMes.sinProg[i]) return; const g = porSemana.get(d.lunes) || { suma: 0, n: 0 }; g.suma += D[i]; g.n++; porSemana.set(d.lunes, g); });
-      const nSem = Math.max(0, ...[...porSemana.values()].map(g => Math.ceil((g.suma / g.n) * 7 / 6)));
       const sumaDom = diasMes.reduce((a, d, i) => a + (d.idx === 6 ? D[i] : 0), 0);
+      // Con la regla de máx. 6 días seguidos, cada domingo trabajado obliga a un libre extra en la semana siguiente:
+      // capacidad del mes = personas × días × 6/7 − domingos trabajados.
+      const nDiasAct = D.filter((_, i) => !faltantesMes.sinProg[i]).length;
+      const sumaTodo = D.reduce((a, x) => a + x, 0);
+      const nRegla7 = nDiasAct > 0 ? Math.ceil(((sumaTodo + sumaDom) * 7) / (6 * nDiasAct) - 1e-9) : 0;
+      const nSem = Math.max(nRegla7, ...[...porSemana.values()].map(g => Math.ceil((g.suma / g.n) * 7 / 6)));
       const nDom = Math.ceil(sumaDom / MAX_DOMINGOS_MES);
       const necesarias = Math.max(nSem, nDom, ...D);
       const registradas = reg.get(k) || 0;
@@ -3843,9 +3872,13 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
       }
       const desdeIdx = desdeEf > sem ? (fechaDeISO(desdeEf).getDay() + 6) % 7 : 0;
       grupos.forEach((miembros, k) => {
-        const fijos = {};
-        miembros.forEach(c => { fijos[String(c.id)] = nuevo[`${sem}|${c.id}`] || "-------"; });
-        const res = generarSemana({ personas: miembros, semana: sem, libres, programacion: prog, variante: `${varianteMes + 1}|${k}`, demandaDe: demandaDeGrupo(k), desdeIdx, fijos });
+        const fijos = {}, corridaPrevia = {};
+        miembros.forEach(c => {
+          fijos[String(c.id)] = nuevo[`${sem}|${c.id}`] || "-------";
+          const semPrev = sumarDiasISO(sem, -7);
+          corridaPrevia[String(c.id)] = corridaFinal(semanasMes.includes(semPrev) ? (nuevo[`${semPrev}|${c.id}`] || "") : (progPorSemanaPersona.get(`${semPrev}|${c.id}`) || ""));
+        });
+        const res = generarSemana({ personas: miembros, semana: sem, libres, programacion: prog, variante: `${varianteMes + 1}|${k}`, demandaDe: demandaDeGrupo(k), desdeIdx, fijos, corridaPrevia });
         miembros.forEach(c => {
           const dias = res[String(c.id)];
           nuevo[`${sem}|${c.id}`] = dias;
@@ -3934,13 +3967,13 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
       nombreCompleto(a.c).localeCompare(nombreCompleto(b.c)));
 
     // Hoja 1: quién trabaja cada día (una fila por persona, ordenada por sección y cargo).
-    const enc = ["Sección", "Cargo", "Colaborador", "RUT", ...diasMes.map(encDia), "Días que trabaja", "Días libres", "Domingos que trabaja"];
-    const datos = orden.map(({ c, domingos, libresMes }) => {
+    const enc = ["Sección", "Cargo", "Colaborador", "RUT", ...diasMes.map(encDia), "Días que trabaja", "Días libres", "Domingos que trabaja", "Máx. días seguidos"];
+    const datos = orden.map(({ c, domingos, libresMes, maxSeguidos }) => {
       const trabaja = diasMes.filter(d => diasSemanaMes(d.lunes, c.id)[d.idx] === "T").length;
-      return [seccionDePersona(c), c.rol || "", nombreCompleto(c), c.rut || "", ...diasMes.map(d => textoDia(c, d)), trabaja, libresMes, `${domingos} de ${MAX_DOMINGOS_MES}`];
+      return [seccionDePersona(c), c.rol || "", nombreCompleto(c), c.rut || "", ...diasMes.map(d => textoDia(c, d)), trabaja, libresMes, `${domingos} de ${MAX_DOMINGOS_MES}`, maxSeguidos];
     });
     const hoja = XLSX.utils.aoa_to_sheet([enc, ...datos]);
-    hoja["!cols"] = [{ wch: 20 }, { wch: 24 }, { wch: 34 }, { wch: 13 }, ...diasMes.map(() => ({ wch: 8 })), { wch: 16 }, { wch: 12 }, { wch: 20 }];
+    hoja["!cols"] = [{ wch: 20 }, { wch: 24 }, { wch: 34 }, { wch: 13 }, ...diasMes.map(() => ({ wch: 8 })), { wch: 16 }, { wch: 12 }, { wch: 20 }, { wch: 18 }];
     hoja["!autofilter"] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: datos.length, c: enc.length - 1 } }) };
 
     // Hoja 2: cómo queda cada día (requerido, trabajan, faltan).
@@ -4444,7 +4477,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
             <>
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                 <Card className="!p-3"><p className="text-[11px] text-slate-500">Personas registradas</p><p className="text-2xl font-semibold text-slate-900">{B.registradas}</p><p className="text-[10px] text-slate-400">en {turnoSel}, activas en la app</p></Card>
-                <Card className="!p-3"><p className="text-[11px] text-slate-500">Personas necesarias</p><p className="text-2xl font-semibold text-slate-900">{B.necesarias}</p><p className="text-[10px] text-slate-400">con 1 libre/semana y máx. {MAX_DOMINGOS_MES} domingos</p></Card>
+                <Card className="!p-3"><p className="text-[11px] text-slate-500">Personas necesarias</p><p className="text-2xl font-semibold text-slate-900">{B.necesarias}</p><p className="text-[10px] text-slate-400">con 1 libre/semana, máx. {MAX_DIAS_SEGUIDOS} días seguidos y {MAX_DOMINGOS_MES} domingos</p></Card>
                 <Card className="!p-3"><p className="text-[11px] text-slate-500">Personas que faltan</p><p className={`text-2xl font-semibold ${B.faltan ? "text-red-600" : "text-emerald-600"}`}>{B.faltan}</p><p className="text-[10px] text-slate-400">suma de los cargos con déficit</p></Card>
                 <Card className="!p-3"><p className="text-[11px] text-slate-500">Si sigues el plan de cierre</p><p className={`text-2xl font-semibold ${R.final.faltan ? "text-amber-600" : "text-emerald-600"}`}>{R.final.faltan}</p><p className="text-[10px] text-slate-400">{R.plan.length ? `cerrando ${R.plan.length} línea(s) los domingos` : "sin cambios posibles"}</p></Card>
               </div>
@@ -4508,7 +4541,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
                     <thead><tr className="bg-slate-50 text-slate-600">
                       <th className="px-3 py-2 text-left font-semibold">Sección · cargo</th>
                       <th className="px-2 py-2 text-center font-semibold">Registradas</th>
-                      <th className="px-2 py-2 text-center font-semibold" title="Para dar 1 libre por semana">Necesarias por libre semanal</th>
+                      <th className="px-2 py-2 text-center font-semibold" title="Para dar 1 libre por semana y que nadie pase de 6 días seguidos (cada domingo trabajado obliga a un libre extra)">Necesarias por días libres</th>
                       <th className="px-2 py-2 text-center font-semibold" title="Para cubrir los domingos con máx. 2 por persona">Necesarias por domingos</th>
                       <th className="px-2 py-2 text-center font-semibold">Necesarias</th>
                       <th className="px-2 py-2 text-center font-semibold">Faltan / sobran</th>
@@ -4558,7 +4591,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
               incumplenMes.length > 0 ? (
                 <div className="rounded-xl bg-red-50 border border-red-100 px-4 py-2.5 text-xs text-red-700 flex items-start gap-2">
                   <AlertTriangle size={14} className="shrink-0 mt-0.5" />
-                  <span>{incumplenMes.length} persona(s) no cumplen las reglas en {mesSel}: {incumplenMes.slice(0, 4).map(f => `${nombreCompleto(f.c)} (${f.faltaLibre ? "semana sin día libre" : ""}${f.faltaLibre && f.excede ? " y " : ""}${f.excede ? `${f.domingos} domingos` : ""})`).join(", ")}{incumplenMes.length > 4 ? "…" : ""}</span>
+                  <span>{incumplenMes.length} persona(s) no cumplen las reglas en {mesSel}: {incumplenMes.slice(0, 4).map(f => `${nombreCompleto(f.c)} (${[f.faltaLibre ? "semana sin día libre" : "", f.excede ? `${f.domingos} domingos` : "", f.exceSeguidos ? `${f.maxSeguidos} días seguidos hasta el ${f.finRunISO.slice(8)}/${f.finRunISO.slice(5, 7)}` : ""].filter(Boolean).join(" y ")})`).join(", ")}{incumplenMes.length > 4 ? "…" : ""}</span>
                 </div>
               ) : sinAsignarMes.length > 0 ? (
                 <div className="rounded-xl bg-amber-50 border border-amber-100 px-4 py-2.5 text-xs text-amber-800">
@@ -4566,7 +4599,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
                 </div>
               ) : (
                 <div className="rounded-xl bg-emerald-50 border border-emerald-100 px-4 py-2.5 text-xs text-emerald-800 flex items-center gap-2">
-                  <Check size={14} /> Cumple las reglas todo el mes: cada semana tiene al menos 1 día libre y nadie supera {MAX_DOMINGOS_MES} domingos.
+                  <Check size={14} /> Cumple las reglas todo el mes: cada semana tiene al menos 1 día libre, nadie trabaja más de {MAX_DIAS_SEGUIDOS} días seguidos y nadie supera {MAX_DOMINGOS_MES} domingos.
                 </div>
               )
             )}
@@ -4766,7 +4799,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
       })()}
 
       <p className="text-xs text-slate-400">
-        T = trabaja · L = libre. Haz clic en una celda para cambiarla. Cada semana (lunes a domingo) debe tener al menos 1 día libre y nadie trabaja más de 2 domingos en el mes. “Generar mes” programa todas las semanas seguidas repartiendo los domingos de forma pareja dentro de cada sección y cargo.
+        T = trabaja · L = libre. Haz clic en una celda para cambiarla. Cada semana (lunes a domingo) debe tener al menos 1 día libre, nadie trabaja 7 días seguidos (aunque cruce de una semana a otra) y nadie trabaja más de 2 domingos en el mes. “Generar mes” programa todas las semanas seguidas repartiendo los domingos de forma pareja dentro de cada sección y cargo.
       </p>
     </div>
   );
@@ -5066,7 +5099,7 @@ function PantallaDotacion({ colaboradores }) {
       </Card>
 
       <div className="rounded-xl bg-slate-50 border border-slate-200 px-4 py-3 text-xs text-slate-600 space-y-1">
-        <p><strong>Cómo se calcula.</strong> Cada persona trabaja como máximo 6 días a la semana (siempre 1 libre) y {MAX_DOMINGOS_MES} domingos al mes.</p>
+        <p><strong>Cómo se calcula.</strong> Cada persona trabaja como máximo {MAX_DIAS_SEGUIDOS} días seguidos (el libre llega antes de completar la semana) y {MAX_DOMINGOS_MES} domingos al mes.</p>
         <p>• <strong>Lun–sáb:</strong> hacen falta al menos requerido × 7/6 personas por línea; los extras necesarios para esto son 1 por cada 6 requeridos.</p>
         <p>• <strong>Domingos:</strong> con P personas pueden trabajar cada domingo ≈ P × {MAX_DOMINGOS_MES} / {nDom} (en {mes} hay {nDom} domingos). Para cubrir todo el requerido un domingo se necesita cerca del doble de gente.</p>
         <p>• “Hoy en la app” cuenta a las personas activas del turno por sección (Selección, Túnel Cámara, Lavado de Bandejas, Envasado), no por línea. El Jefe de Producción no se considera. Los extras se guardan solo en este dispositivo.</p>
