@@ -4327,10 +4327,21 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
 // ---------------------------------------------------------------------------
 const EXTRAS_POR_DEFECTO = 6;
 // Dotación objetivo del turno = requerido por día + extras por línea (los mismos ajustes de la pantalla "Dotación por línea").
+// Líneas inactivas por turno: { T1: { "Línea 4": true }, T2: {...}, T3: {...} }.
+// La versión anterior guardaba una sola lista para todos los turnos: se copia a los tres la primera vez.
+function leerInactivasPorTurno() {
+  try {
+    const v = localStorage.getItem("asist-dot-lineas-inactivas-turno");
+    if (v) return JSON.parse(v) || {};
+    const viejo = JSON.parse(localStorage.getItem("asist-dot-lineas-inactivas") || "{}") || {};
+    const n = {}; TURNOS.forEach(t => { n[t.key] = { ...viejo }; });
+    return n;
+  } catch (e) { return {}; }
+}
 function leerConfigDotacion() {
   const leer = (k, def) => { try { const v = localStorage.getItem(k); return v === null ? def : JSON.parse(v); } catch (e) { return def; } };
   const g = Number(leer("asist-dot-extra-global", EXTRAS_POR_DEFECTO));
-  return { extraGlobal: Number.isFinite(g) ? g : EXTRAS_POR_DEFECTO, extrasLinea: leer("asist-dot-extra-lineas", {}) || {}, inactivas: leer("asist-dot-lineas-inactivas", {}) || {} };
+  return { extraGlobal: Number.isFinite(g) ? g : EXTRAS_POR_DEFECTO, extrasLinea: leer("asist-dot-extra-lineas", {}) || {}, inactivasTurno: leerInactivasPorTurno() };
 }
 function dotacionObjetivo(colaboradores, turno, cfg) {
   const extraDe = (linea) => /^Producción/.test(linea) ? (cfg.extrasLinea[linea] ?? 0) : (cfg.extrasLinea[linea] ?? cfg.extraGlobal);
@@ -4339,7 +4350,7 @@ function dotacionObjetivo(colaboradores, turno, cfg) {
   const secciones = defs.map(sec => {
     let req = 0, extras = 0, nLineas = 0;
     sec.lineas.forEach(linea => {
-      if (cfg.inactivas[linea]) return;
+      if ((cfg.inactivasTurno[turno] || {})[linea]) return;
       const def = DOTACION_REQUERIDA.find(l => l.linea === linea);
       const r = (def?.cargos || []).reduce((a, cg) => a + (cg[turno] || 0), 0);
       if (r > 0) { req += r; extras += extraDe(linea); nLineas++; }
@@ -4369,8 +4380,13 @@ function PantallaDotacion({ colaboradores }) {
   const [abiertas, setAbiertas] = useState({});
   const [vistaResumen, setVistaResumen] = useState("req"); // "req" | "app" | "dif"
   // Líneas desactivadas (no se cuentan en la dotación). Se guardan en este dispositivo.
-  const [inactivas, setInactivas] = useState(() => { try { return JSON.parse(localStorage.getItem("asist-dot-lineas-inactivas") || "{}"); } catch (e) { return {}; } });
-  function guardarInactivas(n) { setInactivas(n); try { localStorage.setItem("asist-dot-lineas-inactivas", JSON.stringify(n)); } catch (e) {} }
+  const [inactivasTurno, setInactivasTurno] = useState(() => leerInactivasPorTurno());
+  const inactivas = inactivasTurno[turno] || {};
+  function guardarInactivas(n) {
+    const todo = { ...inactivasTurno, [turno]: n };
+    setInactivasTurno(todo);
+    try { localStorage.setItem("asist-dot-lineas-inactivas-turno", JSON.stringify(todo)); } catch (e) {}
+  }
   function alternarLinea(linea) { const n = { ...inactivas }; if (n[linea]) delete n[linea]; else n[linea] = true; guardarInactivas(n); }
 
   const nDom = Math.max(1, domingosDelMes(mes).length);
@@ -4473,11 +4489,11 @@ function PantallaDotacion({ colaboradores }) {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-3">
-        <div className="flex bg-white border border-slate-200 rounded-xl p-1 gap-1">
+        <div className="flex flex-wrap bg-white border border-slate-200 rounded-xl p-1 gap-1">
           {TURNOS.map(t => (
             <button key={t.key} onClick={() => setTurno(t.key)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition ${turno === t.key ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-100"}`}>
-              <t.Icon size={14} /> {t.label}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition whitespace-nowrap ${turno === t.key ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-100"}`}>
+              <t.Icon size={14} /> {etiquetaTurno(t, colaboradores)}
             </button>
           ))}
         </div>
@@ -4491,7 +4507,7 @@ function PantallaDotacion({ colaboradores }) {
           <input type="number" min="0" value={extraGlobal} style={claro} onChange={e => cambiarGlobal(Math.max(0, Number(e.target.value) || 0))} className="w-16 rounded-lg border border-indigo-300 bg-white px-2 py-1.5 text-sm font-semibold text-slate-900" />
         </label>
         {Object.keys(inactivas).length > 0 && (
-          <button onClick={() => guardarInactivas({})} className="rounded-xl border border-indigo-300 bg-indigo-50 px-3.5 py-2 text-xs font-medium text-indigo-800 hover:bg-indigo-100">Activar todas las líneas</button>
+          <button onClick={() => guardarInactivas({})} className="rounded-xl border border-indigo-300 bg-indigo-50 px-3.5 py-2 text-xs font-medium text-indigo-800 hover:bg-indigo-100">Activar todas las líneas de {turno}</button>
         )}
         <button onClick={descargarExcel} className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50">Descargar Excel</button>
       </div>
