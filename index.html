@@ -7,7 +7,8 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.22.20/babel.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<!-- xlsx-js-style: misma librería SheetJS 0.18.5, pero permite colores en las celdas -->
+<script src="https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.bundle.js"></script>
 <script src="https://cdn.tailwindcss.com"></script>
 <style>
   body { font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; }
@@ -3545,57 +3546,51 @@ function simularGrupo({ personas, dias, desde, extra = 0 }) {
     const cap = P.reduce((a, p) => a + Math.max(0, MAX_DOMINGOS_MES - p.dom), 0);
     return suma > 0 ? Math.min(Dde(dias[j]), Math.ceil((cap * Dde(dias[j])) / suma - 1e-9)) : 0;
   };
-  let plan = null; // { j: índice del próximo domingo, ids: Set de quienes lo trabajarán, n }
+  // Reglas del armado:
+  //  · Se trabaja en bloques de hasta 6 días seguidos; el descanso llega al cumplir 6 (no antes).
+  //  · Quien no trabaja el domingo, descansa ese domingo.
+  //  · Quien trabajará el domingo y no alcanzaría a descansar antes de llegar a 7 seguidos, toma un descanso
+  //    en la semana, en el día con menos gente descansando, para no dejar un día con poca gente.
+  let plan = null; // { j: índice del domingo, n, ids, descansoEn: Map id -> índice del día de descanso extra }
   for (let i = desde; i < dias.length; i++) {
-    const d = dias[i], D = Dde(d);
+    const d = dias[i];
     const hs = new Map(P.map(p => [p.id, hashTexto(`${p.id}|${d.iso}`)]));
     const h = (p) => hs.get(p.id);
-    // Al empezar cada semana se decide quién trabajará el domingo (los que llevan menos domingos).
     if (!plan || plan.j < i) {
       let j = i; while (j < dias.length && !dias[j].dom) j++;
       if (j < dias.length) {
-        const n = objetivoDom(j);
-        const cand = P.filter(p => p.dom < MAX_DOMINGOS_MES).sort((a, b) => a.dom - b.dom || a.trab - b.trab || hashTexto(`${a.id}|${dias[j].iso}`) - hashTexto(`${b.id}|${dias[j].iso}`));
-        plan = { j, n, ids: new Set(cand.slice(0, n).map(p => p.id)) };
-      } else plan = { j: Infinity, n: 0, ids: new Set() };
+        const n = objetivoDom(j), k = j - i; // k = días de semana que quedan antes del domingo
+        // Puede trabajar el domingo sin descanso extra quien, trabajando seguido, igual descansa antes del domingo.
+        const sinExtra = (p) => (MAX_DIAS_SEGUIDOS - p.run) <= k - 1;
+        const cand = P.filter(p => p.dom < MAX_DOMINGOS_MES).sort((a, b) =>
+          a.dom - b.dom || (sinExtra(b) - sinExtra(a)) || a.trab - b.trab || hashTexto(`${a.id}|${dias[j].iso}`) - hashTexto(`${b.id}|${dias[j].iso}`));
+        const ids = new Set(cand.slice(0, n).map(p => p.id));
+        // Descansos que ya van a ocurrir en la semana (al cumplir 6 seguidos), para repartir los extra.
+        const carga = new Array(Math.max(k, 1)).fill(0);
+        P.forEach(p => { const o = MAX_DIAS_SEGUIDOS - p.run; if (o >= 0 && o <= k - 1) carga[o]++; });
+        const descansoEn = new Map();
+        if (k > 0) P.filter(p => ids.has(p.id) && !sinExtra(p) && p.run + k >= MAX_DIAS_SEGUIDOS).forEach(p => {
+          let mejor = -1;
+          for (let o = 0; o < k; o++) {
+            // descansar más tarde alarga el bloque actual (más cerca de 6); con empate se elige el más tardío.
+            if (p.run + o > MAX_DIAS_SEGUIDOS) break;
+            // evita dejar bloques de 1 o 2 días (mejor descansar dos días juntos)
+            if (p.run + o > 0 && p.run + o < 3 && o < k - 1) continue;
+            const libreO = Math.max(0, N - Dde(dias[i + o]));
+            if (mejor < 0 || carga[o] - libreO <= carga[mejor] - Math.max(0, N - Dde(dias[i + mejor]))) mejor = o;
+          }
+          if (mejor >= 0) { carga[mejor]++; descansoEn.set(p.id, i + mejor); }
+        });
+        plan = { j, n, ids, descansoEn };
+      } else plan = { j: Infinity, n: 0, ids: new Set(), descansoEn: new Map() };
     }
     let trabajan;
     if (d.dom) {
       const eleg = P.filter(p => p.run < MAX_DIAS_SEGUIDOS && p.dom < MAX_DOMINGOS_MES)
-        .sort((a, b) => (plan.ids.has(b.id) - plan.ids.has(a.id)) || a.dom - b.dom || a.run - b.run || h(a) - h(b));
+        .sort((a, b) => (plan.ids.has(b.id) - plan.ids.has(a.id)) || a.dom - b.dom || b.run - a.run || h(a) - h(b));
       trabajan = new Set(eleg.slice(0, Math.min(eleg.length, plan.n)).map(p => p.id));
     } else {
-      // Plazo de cada persona para descansar (0 = hoy): a más tardar al 7.º día seguido, y antes del domingo
-      // si le toca trabajarlo.
-      const k = plan.j - i; // días hasta el domingo
-      const plazos = new Map(P.map(p => {
-        let o = MAX_DIAS_SEGUIDOS - p.run;
-        if (plan.ids.has(p.id) && p.run + k >= MAX_DIAS_SEGUIDOS) o = Math.min(o, k - 1);
-        return [p.id, Math.max(0, o)];
-      }));
-      const plazo = (p) => plazos.get(p.id);
-      // Descansos que caben "gratis" en los próximos días de semana (donde sobra gente). El domingo solo sirve
-      // de descanso a quien no lo trabaja, así que esas personas no cuentan después del domingo.
-      const libreEn = (j) => (j >= dias.length ? N : dias[j].dom ? 0 : Math.max(0, N - Dde(dias[j])));
-      const cubiertoPorDomingo = (p) => !plan.ids.has(p.id) && plazo(p) >= k;
-      // Reparto parejo: si en los próximos días hay más gente que necesita descansar que días con gente de sobra,
-      // el exceso se reparte igual entre esos días (en vez de juntarlo justo antes del límite).
-      const forzados = P.filter(p => plazo(p) === 0).length;
-      const libreHoy = Math.max(0, N - D);
-      let extraHoy = 0, F = 0, w = 0;
-      const porPlazo = new Array(MAX_DIAS_SEGUIDOS + 2).fill(0);
-      P.forEach(p => { if (!cubiertoPorDomingo(p)) porPlazo[Math.min(plazo(p), MAX_DIAS_SEGUIDOS + 1)]++; });
-      let cnt = 0;
-      for (let m = 1; m <= MAX_DIAS_SEGUIDOS + 1; m++) {
-        const j = i + m - 1;
-        if (j >= dias.length || !dias[j].dom) { w++; F += libreEn(j); }
-        cnt += porPlazo[m - 1];
-        if (w > 0) extraHoy = Math.max(extraHoy, Math.round((cnt - F) / w));
-      }
-      const descansan = Math.min(N, Math.max(forzados, libreHoy + extraHoy));
-      const orden = [...P].sort((a, b) => plazo(a) - plazo(b) || b.run - a.run || b.trab - a.trab || h(a) - h(b));
-      const desc = new Set(orden.slice(0, descansan).map(p => p.id));
-      trabajan = new Set(P.filter(p => !desc.has(p.id) && p.run < MAX_DIAS_SEGUIDOS).map(p => p.id));
+      trabajan = new Set(P.filter(p => p.run < MAX_DIAS_SEGUIDOS && plan.descansoEn.get(p.id) !== i).map(p => p.id));
     }
     P.forEach(p => {
       if (trabajan.has(p.id)) { p.run++; p.trab++; if (d.dom) p.dom++; asig[p.id][i] = "T"; }
@@ -3623,6 +3618,7 @@ function vacantesGrupo(args) {
   while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (faltaCon(mid) > 0) lo = mid; else hi = mid; }
   return hi;
 }
+
 
 const AREAS_TURNO = ["Jefaturas", ...SECCIONES_TURNO.map(g => g.nombre)];
 
@@ -3948,6 +3944,27 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
     const hT = XLSX.utils.aoa_to_sheet([encT, ...filasT]);
     hT["!cols"] = [{ wch: 20 }, { wch: 22 }, { wch: 32 }, { wch: 13 }, ...diasMes.map(() => ({ wch: 6 })), { wch: 15 }, { wch: 15 }, { wch: 22 }];
     hT["!autofilter"] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: filasT.length, c: encT.length - 1 } }) };
+    // Colores: día libre en amarillo, trabaja en verde claro, encabezado en negrita (domingos en naranjo).
+    const borde = { style: "thin", color: { rgb: "D9D9D9" } };
+    const bordes = { top: borde, bottom: borde, left: borde, right: borde };
+    const colIni = 4, colFin = 4 + diasMes.length - 1;
+    for (let c = 0; c < encT.length; c++) {
+      const ref = XLSX.utils.encode_cell({ r: 0, c });
+      const esDom = c >= colIni && c <= colFin && diasMes[c - colIni].idx === 6;
+      if (hT[ref]) hT[ref].s = { font: { bold: true, color: { rgb: esDom ? "C65911" : "000000" } }, fill: { fgColor: { rgb: esDom ? "FCE4D6" : "F2F2F2" } }, alignment: { horizontal: "center", vertical: "center", wrapText: true }, border: bordes };
+    }
+    for (let r = 1; r <= filasT.length; r++) {
+      for (let c = colIni; c <= colFin; c++) {
+        const ref = XLSX.utils.encode_cell({ r, c });
+        const v = hT[ref] ? hT[ref].v : "";
+        if (!hT[ref]) hT[ref] = { t: "s", v: "" };
+        hT[ref].s = {
+          alignment: { horizontal: "center" }, border: bordes,
+          ...(v === "L" ? { fill: { fgColor: { rgb: "FFFF00" } }, font: { bold: true } } : v === "T" ? { fill: { fgColor: { rgb: "E2EFDA" } } } : {}),
+        };
+      }
+    }
+    hT["!rows"] = [{ hpt: 30 }];
     XLSX.utils.book_append_sheet(libro, hT, "Turnos");
     // 3) Necesito / tengo / faltan por día
     const encC = ["Área", "Cargo", "Concepto", ...diasMes.map(encDia)];
@@ -3983,7 +4000,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
       [],
       ["Hoja", "Qué muestra"],
       ["Resumen", "Por área y cargo: cuántos días cumple, el día más crítico y cuántas personas (vacantes) faltan para cumplir todos los días. Abajo, la referencia de requerido + extras por línea."],
-      ["Turnos", "Una fila por persona: T = trabaja, L = libre."],
+      ["Turnos", "Una fila por persona: T = trabaja (verde), L = libre (amarillo)."],
       ["Cobertura por día", "Para cada día: Necesito (puestos según las líneas que operan), Tengo (personas con T) y Faltan."],
       ["Líneas paradas", "Qué líneas no operan cada día (bajan lo que se necesita)."],
       ["Alertas", "Personas que asistieron un día en que tenían libre."],
