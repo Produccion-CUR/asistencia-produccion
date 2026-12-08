@@ -3366,6 +3366,10 @@ function PantallaHistorialPorPersona({ colaboradores, registros, historialTurnos
 // ---------------------------------------------------------------------------
 const DIAS_CORTOS = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"];
 const MAX_DOMINGOS_MES = 2;
+// Código del Trabajo art. 38 inc. 4: al menos 2 de los descansos de cada mes deben caer en domingo.
+// Por eso el máximo de domingos trabajados = domingos del mes − 2 (2 en meses de 4 domingos, 3 en meses de 5).
+const DOMINGOS_LIBRES_MIN = 2;
+const maxDomingosMes = (nDomingos) => Math.max(0, nDomingos - DOMINGOS_LIBRES_MIN);
 const MAX_DIAS_SEGUIDOS = 6; // nadie trabaja 7 días seguidos: el libre llega antes de completar la semana
 // Días seguidos trabajados al final de un texto de semana (de domingo hacia atrás).
 function corridaFinal(texto) { let n = 0; const t = String(texto || ""); for (let i = t.length - 1; i >= 0 && t[i] === "T"; i--) n++; return n; }
@@ -3530,9 +3534,9 @@ const ORDEN_SECCIONES = ["Jefaturas", ...SECCIONES_TURNO.map(g => g.nombre), "Ot
 // dias: [{ iso, dom: bool, D }] todo el mes; D = puestos requeridos ese día (sin las líneas paradas).
 // extra: cantidad de "vacantes" (personas nuevas) que se suman para el cálculo de cuántas faltan.
 // ---------------------------------------------------------------------------
-function simularGrupo({ personas, dias, desde, extra = 0 }) {
-  const P = personas.map(p => ({ id: String(p.id), run: p.run || 0, dom: p.dom || 0, trab: 0 }));
-  for (let k = 0; k < extra; k++) P.push({ id: `vacante-${k}`, run: 0, dom: 0, trab: 0 });
+function simularGrupo({ personas, dias, desde, extra = 0, maxDom = MAX_DOMINGOS_MES }) {
+  const P = personas.map(p => ({ id: String(p.id), run: p.run || 0, dom: p.dom || 0, trab: 0, deuda: [...(p.deuda || [])] }));
+  for (let k = 0; k < extra; k++) P.push({ id: `vacante-${k}`, run: 0, dom: 0, trab: 0, deuda: [] });
   const N = P.length;
   const asig = {}; P.forEach(p => { asig[p.id] = {}; });
   const trab = new Array(dias.length).fill(0), falta = new Array(dias.length).fill(0);
@@ -3543,7 +3547,7 @@ function simularGrupo({ personas, dias, desde, extra = 0 }) {
   // Cuántos trabajan un domingo: los domingos que le quedan al grupo se reparten según lo que pide cada domingo.
   const objetivoDom = (j) => {
     let suma = 0; for (let x = j; x < dias.length; x++) if (dias[x].dom) suma += Dde(dias[x]);
-    const cap = P.reduce((a, p) => a + Math.max(0, MAX_DOMINGOS_MES - p.dom), 0);
+    const cap = P.reduce((a, p) => a + Math.max(0, maxDom - p.dom), 0);
     return suma > 0 ? Math.min(Dde(dias[j]), Math.ceil((cap * Dde(dias[j])) / suma - 1e-9)) : 0;
   };
   // Reglas del armado:
@@ -3562,7 +3566,7 @@ function simularGrupo({ personas, dias, desde, extra = 0 }) {
         const n = objetivoDom(j), k = j - i; // k = días de semana que quedan antes del domingo
         // Puede trabajar el domingo sin descanso extra quien, trabajando seguido, igual descansa antes del domingo.
         const sinExtra = (p) => (MAX_DIAS_SEGUIDOS - p.run) <= k - 1;
-        const cand = P.filter(p => p.dom < MAX_DOMINGOS_MES).sort((a, b) =>
+        const cand = P.filter(p => p.dom < maxDom).sort((a, b) =>
           a.dom - b.dom || (sinExtra(b) - sinExtra(a)) || a.trab - b.trab || hashTexto(`${a.id}|${dias[j].iso}`) - hashTexto(`${b.id}|${dias[j].iso}`));
         const ids = new Set(cand.slice(0, n).map(p => p.id));
         // Descansos que ya van a ocurrir en la semana (al cumplir 6 seguidos), para repartir los extra.
@@ -3586,14 +3590,27 @@ function simularGrupo({ personas, dias, desde, extra = 0 }) {
     }
     let trabajan;
     if (d.dom) {
-      const eleg = P.filter(p => p.run < MAX_DIAS_SEGUIDOS && p.dom < MAX_DOMINGOS_MES)
+      const eleg = P.filter(p => p.run < MAX_DIAS_SEGUIDOS && p.dom < maxDom)
         .sort((a, b) => (plan.ids.has(b.id) - plan.ids.has(a.id)) || a.dom - b.dom || b.run - a.run || h(a) - h(b));
       trabajan = new Set(eleg.slice(0, Math.min(eleg.length, plan.n)).map(p => p.id));
     } else {
-      trabajan = new Set(P.filter(p => p.run < MAX_DIAS_SEGUIDOS && plan.descansoEn.get(p.id) !== i).map(p => p.id));
+      const base = P.filter(p => p.run < MAX_DIAS_SEGUIDOS && plan.descansoEn.get(p.id) !== i);
+      // Descanso compensatorio por feriado trabajado (art. 38 inc. 3): un día libre extra dentro de los 7 días
+      // siguientes. Se reparte parejo y se aprovechan los días donde sobra gente.
+      const conDeuda = base.filter(p => p.deuda.length > 0).sort((a, b) => a.deuda[0] - b.deuda[0] || h(a) - h(b));
+      let comp = 0;
+      if (conDeuda.length) {
+        const vencen = conDeuda.filter(p => p.deuda[0] <= i).length;
+        let parejo = 0;
+        for (let m = 1; m <= 7; m++) { const c = conDeuda.filter(p => p.deuda[0] <= i + m - 1).length; parejo = Math.max(parejo, Math.ceil(c / m)); }
+        comp = Math.min(conDeuda.length, Math.max(vencen, parejo, Math.max(0, base.length - Dde(d))));
+      }
+      const compHoy = new Set(conDeuda.slice(0, comp).map(p => p.id));
+      compHoy.forEach(id => { const p = P.find(x => x.id === id); p.deuda.shift(); });
+      trabajan = new Set(base.filter(p => !compHoy.has(p.id)).map(p => p.id));
     }
     P.forEach(p => {
-      if (trabajan.has(p.id)) { p.run++; p.trab++; if (d.dom) p.dom++; asig[p.id][i] = "T"; }
+      if (trabajan.has(p.id)) { p.run++; p.trab++; if (d.dom) p.dom++; if (d.fer && !d.dom) p.deuda.push(i + 7); asig[p.id][i] = "T"; }
       else { p.run = 0; asig[p.id][i] = "L"; }
     });
     trab[i] = trabajan.size;
@@ -3610,8 +3627,9 @@ function vacantesGrupo(args) {
   const faltaCon = (k) => simularGrupo({ ...args, extra: k }).falta.reduce((a, x) => a + x, 0);
   const N = args.personas.length;
   const sumaDom = futuros.reduce((a, d) => a + (d.dom ? d.D : 0), 0);
-  const capDom = args.personas.reduce((a, p) => a + Math.max(0, MAX_DOMINGOS_MES - (p.dom || 0)), 0);
-  const lb = Math.max(0, Math.max(...futuros.map(d => d.D)) - N, Math.ceil((sumaDom - capDom) / MAX_DOMINGOS_MES));
+  const maxDom = args.maxDom ?? MAX_DOMINGOS_MES;
+  const capDom = args.personas.reduce((a, p) => a + Math.max(0, maxDom - (p.dom || 0)), 0);
+  const lb = Math.max(0, Math.max(...futuros.map(d => d.D)) - N, (maxDom > 0 ? Math.ceil((sumaDom - capDom) / maxDom) : 0));
   if (faltaCon(lb) === 0) return lb;
   let lo = lb, paso = 1, hi = lb + 1;
   while (faltaCon(hi) > 0 && hi < 1024) { lo = hi; paso *= 2; hi = lb + paso; }
@@ -3620,7 +3638,8 @@ function vacantesGrupo(args) {
 }
 
 
-// Feriados nacionales de Chile: siguen la misma regla que un domingo (cuentan junto con los domingos para el máximo por persona al mes).
+// Feriados nacionales de Chile. No cuentan para la regla de los domingos; cada feriado trabajado da derecho a un
+// día de descanso compensatorio adicional (art. 38 inc. 3), que el generador da dentro de los 7 días siguientes.
 // Fuente: calendario oficial 2026 y 2027 (Ley 2.977 y modificaciones). Agregar aquí los años siguientes.
 const FERIADOS_CL = {
   "2026-01-01": "Año Nuevo", "2026-04-03": "Viernes Santo", "2026-04-04": "Sábado Santo", "2026-05-01": "Día del Trabajo",
@@ -3667,13 +3686,14 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
   const diasMes = useMemo(() => Array.from({ length: ultimoDiaMes }, (_, i) => {
     const iso = `${mesSel}-${String(i + 1).padStart(2, "0")}`;
     const idx = (fechaDeISO(iso).getDay() + 6) % 7, feriado = FERIADOS_CL[iso] || "";
-    return { iso, num: i + 1, idx, lunes: lunesDe(iso), feriado, esp: idx === 6 || !!feriado };
+    return { iso, num: i + 1, idx, lunes: lunesDe(iso), feriado, esp: idx === 6 };
   }), [mesSel, ultimoDiaMes]);
   const gruposSemanaMes = useMemo(() => {
     const g = [];
     diasMes.forEach(d => { const u = g[g.length - 1]; if (u && u.lunes === d.lunes) u.n++; else g.push({ lunes: d.lunes, n: 1 }); });
     return g;
   }, [diasMes]);
+  const maxDom = maxDomingosMes(diasMes.filter(d => d.idx === 6).length);
   const desdeEf = (desdeMes && desdeMes.slice(0, 7) === mesSel) ? desdeMes : (today().slice(0, 7) === mesSel ? today() : `${mesSel}-01`);
   const iDesde = Math.max(0, diasMes.findIndex(d => d.iso >= desdeEf));
 
@@ -3719,17 +3739,24 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
   // ----- Revisión de reglas por persona -----
   const filasMes = useMemo(() => personasMes.map(c => {
     let run = corridaAntes(c.id, diasMes[0].iso, borradorMes), maxSeguidos = run, finRun = "";
-    let domingos = 0, trabajados = 0, sinAsignar = 0;
+    let domingos = 0, trabajados = 0, sinAsignar = 0, feriadosTrab = 0, sinCompensar = 0;
     diasMes.forEach(d => {
       const x = letra(c.id, d.iso);
       run = x === "T" ? run + 1 : 0;
       if (run > maxSeguidos) { maxSeguidos = run; finRun = d.iso; }
       if (x === "T") { trabajados++; if (d.esp) domingos++; }
+      if (x === "T" && d.feriado && !d.esp) {
+        feriadosTrab++;
+        // compensado si en los 7 días siguientes tiene al menos 2 libres (el semanal + el compensatorio)
+        let libres = 0, conocidos = 0;
+        for (let k = 1; k <= 7; k++) { const y = letra(c.id, sumarDiasISO(d.iso, k)); if (y !== "-") conocidos++; if (y === "L") libres++; }
+        if (conocidos === 7 && libres < 2) sinCompensar++;
+      }
       if (x === "-" && d.iso >= desdeEf) sinAsignar++;
     });
-    const exceSeguidos = maxSeguidos > MAX_DIAS_SEGUIDOS, excede = domingos > MAX_DOMINGOS_MES;
-    return { c, maxSeguidos, finRun, domingos, trabajados, sinAsignar, exceSeguidos, excede, cumple: !exceSeguidos && !excede };
-  }), [personasMes, borradorMes, diasMes, desdeEf, progPorSemanaPersona]);
+    const exceSeguidos = maxSeguidos > MAX_DIAS_SEGUIDOS, excede = domingos > maxDom;
+    return { c, maxSeguidos, finRun, domingos, trabajados, sinAsignar, feriadosTrab, sinCompensar, exceSeguidos, excede, cumple: !exceSeguidos && !excede };
+  }), [personasMes, borradorMes, diasMes, desdeEf, progPorSemanaPersona, maxDom]);
   const filaDe = useMemo(() => new Map(filasMes.map(f => [String(f.c.id), f])), [filasMes]);
   const incumplenMes = filasMes.filter(f => !f.cumple);
   const sinAsignarMes = filasMes.filter(f => f.sinAsignar > 0);
@@ -3765,15 +3792,19 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
       id: c.id,
       run: corridaAntes(c.id, desdeEf, borradorMes),
       dom: diasMes.filter(d => d.esp && d.iso < desdeEf && letra(c.id, d.iso) === "T").length,
+      // feriados trabajados antes de la fecha de inicio que todavía no tienen su descanso compensatorio
+      deuda: diasMes.filter(d => d.feriado && !d.esp && d.iso < desdeEf && d.iso >= sumarDiasISO(desdeEf, -7) && letra(c.id, d.iso) === "T"
+        && !diasMes.some(x => x.iso > d.iso && x.iso < desdeEf && letra(c.id, x.iso) === "L")).map(d => iDesde + Math.max(0, 7 - Math.round((fechaDeISO(desdeEf) - fechaDeISO(d.iso)) / 86400000))),
     })),
-    dias: diasMes.map(d => { const [sec, rol] = k.split("|"); return { iso: d.iso, dom: d.esp, D: demandaSeccionRol(sec, rol, turnoSel, d.iso, parFn) }; }),
+    maxDom,
+    dias: diasMes.map(d => { const [sec, rol] = k.split("|"); return { iso: d.iso, dom: d.esp, fer: !!d.feriado, D: demandaSeccionRol(sec, rol, turnoSel, d.iso, parFn) }; }),
     desde: iDesde,
   });
   const vacantes = useMemo(() => {
     const m = {};
     grupos.forEach((miembros, k) => { m[k] = vacantesGrupo(argsGrupo(k, miembros)); });
     return m;
-  }, [grupos, diasMes, iDesde, paradasDraft, paradasGuardadas, turnoSel, programacion]);
+  }, [grupos, diasMes, iDesde, paradasDraft, paradasGuardadas, turnoSel, programacion, maxDom]);
   const vacantesArea = (a) => analisis.porArea[a].grupos.reduce((s, g) => s + (vacantes[g.k] || 0), 0);
   const vacantesTotal = Object.values(vacantes).reduce((s, x) => s + x, 0);
   // Consejo: qué líneas conviene parar los domingos (desde la fecha de inicio) para necesitar menos personas.
@@ -3829,7 +3860,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
       return n;
     });
     setSinGuardarMes(true);
-    onToast(`Paradas los domingos y feriados: ${lineas.join(", ")}. Presiona “Generar mes” y después “Guardar mes”.`);
+    onToast(`Paradas los domingos: ${lineas.join(", ")}. Presiona “Generar mes” y después “Guardar mes”.`);
   }
   const dotObj = useMemo(() => dotacionObjetivo(colaboradores, turnoSel, leerConfigDotacion()), [colaboradores, turnoSel]);
   const refExtras = (a) => dotObj.secciones.find(x => x.nombre === a);
@@ -3949,14 +3980,14 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
     hR["!cols"] = [{ wch: 22 }, { wch: 24 }, { wch: 10 }, { wch: 15 }, { wch: 14 }, { wch: 22 }, { wch: 20 }, { wch: 40 }];
     XLSX.utils.book_append_sheet(libro, hR, "Resumen");
     // 2) Turnos por persona
-    const encT = ["Área", "Cargo", "Colaborador", "RUT", ...diasMes.map(encDia), "Días trabajados", `Domingos y feriados (máx. ${MAX_DOMINGOS_MES})`, `Máx. días seguidos (máx. ${MAX_DIAS_SEGUIDOS})`];
+    const encT = ["Área", "Cargo", "Colaborador", "RUT", ...diasMes.map(encDia), "Días trabajados", `Domingos (máx. ${maxDom})`, "Feriados trabajados", `Máx. días seguidos (máx. ${MAX_DIAS_SEGUIDOS})`];
     const filasT = [];
     areasConDatos.forEach(a => analisis.porArea[a].grupos.forEach(g => g.miembros.forEach(c => {
       const f = filaDe.get(String(c.id));
-      filasT.push([a, g.rol, nombreCompleto(c), c.rut || "", ...diasMes.map(d => { const x = letra(c.id, d.iso); return x === "T" ? "T" : x === "L" ? "L" : ""; }), f.trabajados, f.domingos, f.maxSeguidos]);
+      filasT.push([a, g.rol, nombreCompleto(c), c.rut || "", ...diasMes.map(d => { const x = letra(c.id, d.iso); return x === "T" ? "T" : x === "L" ? "L" : ""; }), f.trabajados, f.domingos, f.feriadosTrab, f.maxSeguidos]);
     })));
     const hT = XLSX.utils.aoa_to_sheet([encT, ...filasT]);
-    hT["!cols"] = [{ wch: 20 }, { wch: 22 }, { wch: 32 }, { wch: 13 }, ...diasMes.map(() => ({ wch: 6 })), { wch: 15 }, { wch: 15 }, { wch: 22 }];
+    hT["!cols"] = [{ wch: 20 }, { wch: 22 }, { wch: 32 }, { wch: 13 }, ...diasMes.map(() => ({ wch: 6 })), { wch: 15 }, { wch: 15 }, { wch: 16 }, { wch: 22 }];
     hT["!autofilter"] = { ref: XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: filasT.length, c: encT.length - 1 } }) };
     // Colores: día libre en amarillo, trabaja en verde claro, encabezado en negrita (domingos en naranjo).
     const borde = { style: "thin", color: { rgb: "D9D9D9" } };
@@ -4010,7 +4041,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
     const hL = XLSX.utils.aoa_to_sheet([
       ["Turnos del mes", `${etiquetaTurno(TURNOS.find(t => t.key === turnoSel), colaboradores)} · ${mesSel}`],
       ["Generado desde", fmt(desdeEf)],
-      ["Reglas", `Nadie trabaja más de ${MAX_DIAS_SEGUIDOS} días seguidos y nadie trabaja más de ${MAX_DOMINGOS_MES} domingos o feriados en el mes (se suman). Feriados del mes: ${diasMes.filter(d => d.feriado).map(d => `${fmt(d.iso)} ${d.feriado}`).join(", ") || "ninguno"}.`],
+      ["Reglas", `Nadie trabaja más de ${MAX_DIAS_SEGUIDOS} días seguidos y cada persona descansa al menos ${DOMINGOS_LIBRES_MIN} domingos al mes (máx. ${maxDom} domingos trabajados), según el art. 38 del Código del Trabajo. Cada feriado trabajado da un día libre compensatorio dentro de los 7 días siguientes. Feriados del mes: ${diasMes.filter(d => d.feriado).map(d => `${fmt(d.iso)} ${d.feriado}`).join(", ") || "ninguno"}.`],
       [],
       ["Hoja", "Qué muestra"],
       ["Resumen", "Por área y cargo: cuántos días cumple, el día más crítico y cuántas personas (vacantes) faltan para cumplir todos los días. Abajo, la referencia de requerido + extras por línea."],
@@ -4069,13 +4100,13 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
           className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50">
           Descargar Excel
         </button>
-        <span className="text-[11px] text-slate-400">Reglas: máx. {MAX_DIAS_SEGUIDOS} días seguidos y máx. {MAX_DOMINGOS_MES} domingos o feriados al mes por persona (se suman).{diasMes.some(d => d.feriado) && <> Feriados: {diasMes.filter(d => d.feriado).map(d => `${fmt(d.iso)} ${d.feriado}`).join(", ")}.</>}</span>
+        <span className="text-[11px] text-slate-400">Reglas: máx. {MAX_DIAS_SEGUIDOS} días seguidos; mín. {DOMINGOS_LIBRES_MIN} domingos libres al mes (máx. {maxDom} trabajados); feriado trabajado = 1 libre compensatorio en los 7 días siguientes.{diasMes.some(d => d.feriado) && <> Feriados: {diasMes.filter(d => d.feriado).map(d => `${fmt(d.iso)} ${d.feriado}`).join(", ")}.</>}</span>
       </div>
 
       {incumplenMes.length > 0 ? (
         <div className="rounded-xl bg-red-50 border border-red-200 px-4 py-2.5 text-xs text-red-700 flex items-start gap-2">
           <AlertTriangle size={14} className="shrink-0 mt-0.5" />
-          <span>{incumplenMes.length} persona(s) no cumplen las reglas: {incumplenMes.slice(0, 5).map(f => `${nombreCompleto(f.c)} (${[f.exceSeguidos ? `${f.maxSeguidos} días seguidos hasta el ${fmt(f.finRun)}` : "", f.excede ? `${f.domingos} domingos/feriados` : ""].filter(Boolean).join(" y ")})`).join(", ")}{incumplenMes.length > 5 ? "…" : ""}. No se puede guardar hasta corregirlo.</span>
+          <span>{incumplenMes.length} persona(s) no cumplen las reglas: {incumplenMes.slice(0, 5).map(f => `${nombreCompleto(f.c)} (${[f.exceSeguidos ? `${f.maxSeguidos} días seguidos hasta el ${fmt(f.finRun)}` : "", f.excede ? `${f.domingos} domingos` : ""].filter(Boolean).join(" y ")})`).join(", ")}{incumplenMes.length > 5 ? "…" : ""}. No se puede guardar hasta corregirlo.</span>
         </div>
       ) : sinAsignarMes.length > 0 ? (
         <div className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-2.5 text-xs text-amber-800">
@@ -4127,7 +4158,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
                           <td className="sticky left-0 z-10 bg-white pl-5 pr-2 py-0.5 text-slate-700 whitespace-nowrap">
                             {l}
                             <button onClick={() => alternarParadasEn([l], isosMes())} className="ml-1.5 text-[9px] text-indigo-600 hover:underline">todo el mes</button>
-                            <button onClick={() => alternarParadasEn([l], isosDomingos())} className="ml-1 text-[9px] text-indigo-600 hover:underline">dom. y feriados</button>
+                            <button onClick={() => alternarParadasEn([l], isosDomingos())} className="ml-1 text-[9px] text-indigo-600 hover:underline">domingos</button>
                           </td>
                           {diasMes.map(d => {
                             const parada = esParada(l, d.iso);
@@ -4187,16 +4218,16 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
       {(consejo.plan.length > 0 || vacantesTotal > 0) && (
         <Card className="!p-0 overflow-hidden !border-sky-200">
           <button onClick={() => setVerConsejo(v => !v)} className="w-full flex items-center justify-between px-4 py-3 text-left bg-sky-50">
-            <span className="text-sm font-semibold text-sky-900">💡 Consejo: qué líneas parar los domingos y feriados para necesitar menos personas</span>
+            <span className="text-sm font-semibold text-sky-900">💡 Consejo: qué líneas parar los domingos para necesitar menos personas</span>
             <span className="text-xs text-sky-700">{verConsejo ? "Ocultar" : "Mostrar"}</span>
           </button>
           {verConsejo && (
             <div className="border-t border-sky-100">
               {consejo.plan.length === 0 ? (
-                <p className="px-4 py-3 text-xs text-slate-600">Parar más líneas los domingos y feriados ya no baja las vacantes: lo que falta viene de los días de semana o de cargos con muy poca gente.</p>
+                <p className="px-4 py-3 text-xs text-slate-600">Parar más líneas los domingos ya no baja las vacantes: lo que falta viene de los días de semana o de cargos con muy poca gente.</p>
               ) : (
                 <div className="p-4 space-y-2">
-                  <p className="text-xs text-slate-700">Cada persona puede trabajar solo {MAX_DOMINGOS_MES} domingos o feriados al mes, así que esos días son los que más gente piden. Si paras estas líneas <strong>todos los domingos y feriados desde el {fmt(desdeEf)}</strong>, en este orden:</p>
+                  <p className="text-xs text-slate-700">Cada persona debe descansar al menos {DOMINGOS_LIBRES_MIN} domingos al mes (puede trabajar {maxDom}), así que los domingos son los que más gente piden. Si paras estas líneas <strong>todos los domingos desde el {fmt(desdeEf)}</strong>, en este orden:</p>
                   <ol className="space-y-1.5">
                     {consejo.plan.map((x, i) => (
                       <li key={x.linea} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2 text-xs">
@@ -4218,8 +4249,8 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
                 <div className="overflow-x-auto border-t border-slate-100">
                   <table className="text-xs border-collapse w-full min-w-[520px]">
                     <thead><tr className="bg-slate-50 text-slate-600">
-                      <th className="px-3 py-2 text-left font-semibold">Si paro solo esta línea los domingos y feriados</th>
-                      <th className="px-2 py-2 text-center font-semibold">Puestos que libera cada día</th>
+                      <th className="px-3 py-2 text-left font-semibold">Si paro solo esta línea los domingos</th>
+                      <th className="px-2 py-2 text-center font-semibold">Puestos que libera cada domingo</th>
                       <th className="px-2 py-2 text-center font-semibold">Vacantes que bajan</th>
                     </tr></thead>
                     <tbody>
@@ -4266,7 +4297,8 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
               <tr className="bg-slate-50">
                 <th rowSpan={2} className="sticky left-0 z-10 bg-slate-50 border-b border-r border-slate-200 px-3 py-2 text-left text-xs font-medium text-slate-500 min-w-[220px]">Cargo / colaborador</th>
                 {gruposSemanaMes.map(g => <th key={g.lunes} colSpan={g.n} className="border-b border-l border-slate-200 px-1 py-1 text-center text-[10px] font-medium text-slate-500">Sem. {fmt(g.lunes)}</th>)}
-                <th rowSpan={2} className="border-b border-l border-slate-200 px-2 py-2 text-center text-[11px] font-medium text-amber-700">Dom./fer.<br />(máx {MAX_DOMINGOS_MES})</th>
+                <th rowSpan={2} className="border-b border-l border-slate-200 px-2 py-2 text-center text-[11px] font-medium text-amber-700">Dom.<br />(máx {maxDom})</th>
+                <th rowSpan={2} className="border-b border-slate-200 px-2 py-2 text-center text-[11px] font-medium text-rose-700" title="Feriados trabajados (cada uno da un libre compensatorio)">Fer.<br />trab.</th>
                 <th rowSpan={2} className="border-b border-slate-200 px-2 py-2 text-center text-[11px] font-medium text-slate-500">Seguidos<br />(máx {MAX_DIAS_SEGUIDOS})</th>
               </tr>
               <tr className="bg-slate-50">
@@ -4279,7 +4311,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
                 return (
                   <Fragment key={g.k}>
                     <tr className="bg-indigo-50/60">
-                      <td colSpan={diasMes.length + 3} className="sticky left-0 border-b border-indigo-100 px-3 py-1.5 text-xs">
+                      <td colSpan={diasMes.length + 4} className="sticky left-0 border-b border-indigo-100 px-3 py-1.5 text-xs">
                         <strong className="text-slate-900">{g.rol}</strong>
                         <span className="text-slate-500"> · {g.miembros.length} persona{g.miembros.length === 1 ? "" : "s"}</span>
                         {g.necesito.some(x => x > 0) || g.miembros.length === 0 ? (
@@ -4307,6 +4339,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
                             );
                           })}
                           <td className={`border-b border-l border-slate-100 text-center text-xs font-semibold ${f.excede ? "text-red-600" : "text-slate-600"}`}>{f.domingos}</td>
+                          <td className={`border-b border-slate-100 text-center text-xs font-semibold ${f.sinCompensar ? "text-amber-600" : "text-slate-500"}`} title={f.sinCompensar ? "Falta el libre compensatorio en los 7 días siguientes al feriado" : ""}>{f.feriadosTrab || "·"}{f.sinCompensar ? " !" : ""}</td>
                           <td className={`border-b border-slate-100 text-center text-xs font-semibold ${f.exceSeguidos ? "text-red-600" : "text-slate-600"}`}>{f.maxSeguidos}</td>
                         </tr>
                       );
@@ -4319,7 +4352,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
                             {!diaActivo[i] && lbl !== "Necesito" ? "" : lbl === "Faltan" ? (arr[i] > 0 ? `-${arr[i]}` : "✓") : arr[i]}
                           </td>
                         ))}
-                        <td colSpan={2} className="border-b border-l border-slate-100" />
+                        <td colSpan={3} className="border-b border-l border-slate-100" />
                       </tr>
                     ))}
                   </Fragment>
@@ -4334,11 +4367,11 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
                         {r === 2 ? (!diaActivo[i] ? "" : arr[i] > 0 ? `-${arr[i]}` : "✓") : (r === 1 && !diaActivo[i] ? "" : arr[i])}
                       </td>
                     ))}
-                    <td colSpan={2} className="border-l border-slate-200" />
+                    <td colSpan={3} className="border-l border-slate-200" />
                   </tr>
                 ))
               )}
-              {A.grupos.length === 0 && <tr><td colSpan={diasMes.length + 3} className="px-4 py-8 text-center text-slate-400 text-xs">No hay personas ni puestos en esta área para {turnoSel}.</td></tr>}
+              {A.grupos.length === 0 && <tr><td colSpan={diasMes.length + 4} className="px-4 py-8 text-center text-slate-400 text-xs">No hay personas ni puestos en esta área para {turnoSel}.</td></tr>}
             </tbody>
           </table>
         </div>
@@ -4449,8 +4482,8 @@ function PantallaDotacion({ colaboradores }) {
         const total = req + extras;
         const minSemana = Math.ceil((req * 7) / 6);             // para 1 libre a la semana
         const extrasMinSemana = Math.max(0, minSemana - req);
-        const domCubre = Math.min(req, Math.floor((total * MAX_DOMINGOS_MES) / nDom)); // puestos que se pueden cubrir cada domingo
-        const minDom = Math.ceil((req * nDom) / MAX_DOMINGOS_MES);   // personas para cubrir todos los domingos
+        const domCubre = Math.min(req, Math.floor((total * maxDomingosMes(nDom)) / nDom)); // puestos que se pueden cubrir cada domingo
+        const minDom = Math.ceil((req * nDom) / Math.max(1, maxDomingosMes(nDom)));   // personas para cubrir todos los domingos
         const extrasTodo = Math.max(extrasMinSemana, Math.max(0, minDom - req));
         return { linea, activa: !inactivas[linea], cargos, req, extras, total, minSemana, extrasMinSemana, cubreSemana: total >= minSemana, domCubre, minDom, extrasTodo };
       }).filter(l => l.req > 0);
@@ -4494,7 +4527,7 @@ function PantallaDotacion({ colaboradores }) {
 
   function descargarExcel() {
     if (typeof XLSX === "undefined") { alert("No se pudo cargar el generador de Excel."); return; }
-    const enc = ["Sección", "Línea", "Requerido por día", "Extras", "Dotación total", "Mínimo lun–sáb (1 libre)", "Cubre lun–sáb", `Puestos que cubre cada domingo (máx. ${MAX_DOMINGOS_MES}/mes, ${nDom} dom.)`, "Extras para cubrir todo", "Actual en la app (sección)"];
+    const enc = ["Sección", "Línea", "Requerido por día", "Extras", "Dotación total", "Mínimo lun–sáb (1 libre)", "Cubre lun–sáb", `Puestos que cubre cada domingo (máx. ${maxDomingosMes(nDom)}/mes, ${nDom} dom.)`, "Extras para cubrir todo", "Actual en la app (sección)"];
     const filas = [];
     secciones.forEach(sec => {
       filas.push([sec.nombre, "TOTAL SECCIÓN", sec.req, sec.extras, sec.total, "", "", sec.domCubre, sec.extrasTodo, sec.actual]);
@@ -4547,7 +4580,7 @@ function PantallaDotacion({ colaboradores }) {
         <Card><p className="text-[11px] text-slate-500">Requerido por día</p><p className="text-2xl font-semibold text-slate-900">{tot.req}</p></Card>
         <Card><p className="text-[11px] text-slate-500">Con extras (dotación total)</p><p className="text-2xl font-semibold text-slate-900">{tot.total} <span className="text-sm font-normal text-slate-400">(+{tot.extras})</span></p></Card>
         <Card><p className="text-[11px] text-slate-500">Hoy en la app ({turno})</p><p className="text-2xl font-semibold text-slate-900">{tot.actual}</p>{sinSeccion > 0 && <p className="text-[10px] text-amber-600">{sinSeccion} sin sección/línea</p>}</Card>
-        <Card><p className="text-[11px] text-slate-500">Cubren cada domingo (máx. {MAX_DOMINGOS_MES}/mes)</p><p className={`text-2xl font-semibold ${pctDom >= 100 ? "text-emerald-600" : "text-amber-600"}`}>{tot.domCubre} <span className="text-sm font-normal text-slate-400">de {tot.req} · {pctDom}%</span></p></Card>
+        <Card><p className="text-[11px] text-slate-500">Cubren cada domingo (máx. {maxDomingosMes(nDom)}/mes)</p><p className={`text-2xl font-semibold ${pctDom >= 100 ? "text-emerald-600" : "text-amber-600"}`}>{tot.domCubre} <span className="text-sm font-normal text-slate-400">de {tot.req} · {pctDom}%</span></p></Card>
       </div>
 
       <Card className="!p-0 overflow-hidden">
@@ -4688,9 +4721,9 @@ function PantallaDotacion({ colaboradores }) {
       </Card>
 
       <div className="rounded-xl bg-slate-50 border border-slate-200 px-4 py-3 text-xs text-slate-600 space-y-1">
-        <p><strong>Cómo se calcula.</strong> Cada persona trabaja como máximo {MAX_DIAS_SEGUIDOS} días seguidos (el libre llega antes de completar la semana) y {MAX_DOMINGOS_MES} domingos al mes.</p>
+        <p><strong>Cómo se calcula.</strong> Cada persona trabaja como máximo {MAX_DIAS_SEGUIDOS} días seguidos (el libre llega antes de completar la semana) y descansa al menos {DOMINGOS_LIBRES_MIN} domingos al mes (art. 38): en {mes} puede trabajar {maxDomingosMes(nDom)} de {nDom} domingos.</p>
         <p>• <strong>Lun–sáb:</strong> hacen falta al menos requerido × 7/6 personas por línea; los extras necesarios para esto son 1 por cada 6 requeridos.</p>
-        <p>• <strong>Domingos:</strong> con P personas pueden trabajar cada domingo ≈ P × {MAX_DOMINGOS_MES} / {nDom} (en {mes} hay {nDom} domingos). Para cubrir todo el requerido un domingo se necesita cerca del doble de gente.</p>
+        <p>• <strong>Domingos:</strong> con P personas pueden trabajar cada domingo ≈ P × {maxDomingosMes(nDom)} / {nDom} (en {mes} hay {nDom} domingos). Para cubrir todo el requerido un domingo se necesita cerca del doble de gente.</p>
         <p>• “Hoy en la app” cuenta a las personas activas del turno por sección (Selección, Túnel Cámara, Lavado de Bandejas, Envasado), no por línea. El Jefe de Producción no se considera. Los extras se guardan solo en este dispositivo.</p>
       </div>
     </div>
