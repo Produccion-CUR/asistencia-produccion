@@ -3620,6 +3620,19 @@ function vacantesGrupo(args) {
 }
 
 
+// Feriados nacionales de Chile: siguen la misma regla que un domingo (cuentan junto con los domingos para el máximo por persona al mes).
+// Fuente: calendario oficial 2026 y 2027 (Ley 2.977 y modificaciones). Agregar aquí los años siguientes.
+const FERIADOS_CL = {
+  "2026-01-01": "Año Nuevo", "2026-04-03": "Viernes Santo", "2026-04-04": "Sábado Santo", "2026-05-01": "Día del Trabajo",
+  "2026-05-21": "Glorias Navales", "2026-06-21": "Pueblos Indígenas", "2026-06-29": "San Pedro y San Pablo", "2026-07-16": "Virgen del Carmen",
+  "2026-08-15": "Asunción de la Virgen", "2026-09-18": "Independencia Nacional", "2026-09-19": "Glorias del Ejército", "2026-10-12": "Encuentro de Dos Mundos",
+  "2026-10-31": "Iglesias Evangélicas", "2026-11-01": "Todos los Santos", "2026-12-08": "Inmaculada Concepción", "2026-12-25": "Navidad",
+  "2027-01-01": "Año Nuevo", "2027-03-26": "Viernes Santo", "2027-03-27": "Sábado Santo", "2027-05-01": "Día del Trabajo",
+  "2027-05-21": "Glorias Navales", "2027-06-21": "Pueblos Indígenas", "2027-06-28": "San Pedro y San Pablo", "2027-07-16": "Virgen del Carmen",
+  "2027-08-15": "Asunción de la Virgen", "2027-09-17": "Feriado Fiestas Patrias", "2027-09-18": "Independencia Nacional", "2027-09-19": "Glorias del Ejército",
+  "2027-10-11": "Encuentro de Dos Mundos", "2027-10-31": "Iglesias Evangélicas", "2027-11-01": "Todos los Santos", "2027-12-08": "Inmaculada Concepción",
+  "2027-12-25": "Navidad",
+};
 const AREAS_TURNO = ["Jefaturas", ...SECCIONES_TURNO.map(g => g.nombre)];
 
 function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgregar, onToast, paradas, saveParadasAgregar, registros }) {
@@ -3653,7 +3666,8 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
   }, [mesSel, ultimoDiaMes]);
   const diasMes = useMemo(() => Array.from({ length: ultimoDiaMes }, (_, i) => {
     const iso = `${mesSel}-${String(i + 1).padStart(2, "0")}`;
-    return { iso, num: i + 1, idx: (fechaDeISO(iso).getDay() + 6) % 7, lunes: lunesDe(iso) };
+    const idx = (fechaDeISO(iso).getDay() + 6) % 7, feriado = FERIADOS_CL[iso] || "";
+    return { iso, num: i + 1, idx, lunes: lunesDe(iso), feriado, esp: idx === 6 || !!feriado };
   }), [mesSel, ultimoDiaMes]);
   const gruposSemanaMes = useMemo(() => {
     const g = [];
@@ -3710,7 +3724,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
       const x = letra(c.id, d.iso);
       run = x === "T" ? run + 1 : 0;
       if (run > maxSeguidos) { maxSeguidos = run; finRun = d.iso; }
-      if (x === "T") { trabajados++; if (d.idx === 6) domingos++; }
+      if (x === "T") { trabajados++; if (d.esp) domingos++; }
       if (x === "-" && d.iso >= desdeEf) sinAsignar++;
     });
     const exceSeguidos = maxSeguidos > MAX_DIAS_SEGUIDOS, excede = domingos > MAX_DOMINGOS_MES;
@@ -3750,9 +3764,9 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
     personas: miembros.map(c => ({
       id: c.id,
       run: corridaAntes(c.id, desdeEf, borradorMes),
-      dom: diasMes.filter(d => d.idx === 6 && d.iso < desdeEf && letra(c.id, d.iso) === "T").length,
+      dom: diasMes.filter(d => d.esp && d.iso < desdeEf && letra(c.id, d.iso) === "T").length,
     })),
-    dias: diasMes.map(d => { const [sec, rol] = k.split("|"); return { iso: d.iso, dom: d.idx === 6, D: demandaSeccionRol(sec, rol, turnoSel, d.iso, parFn) }; }),
+    dias: diasMes.map(d => { const [sec, rol] = k.split("|"); return { iso: d.iso, dom: d.esp, D: demandaSeccionRol(sec, rol, turnoSel, d.iso, parFn) }; }),
     desde: iDesde,
   });
   const vacantes = useMemo(() => {
@@ -3764,7 +3778,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
   const vacantesTotal = Object.values(vacantes).reduce((s, x) => s + x, 0);
   // Consejo: qué líneas conviene parar los domingos (desde la fecha de inicio) para necesitar menos personas.
   const consejo = useMemo(() => {
-    const domingos = new Set(diasMes.filter(d => d.idx === 6 && d.iso >= desdeEf).map(d => d.iso));
+    const domingos = new Set(diasMes.filter(d => d.esp && d.iso >= desdeEf).map(d => d.iso));
     if (domingos.size === 0) return { porLinea: [], plan: [], base: vacantesTotal, final: vacantesTotal };
     const cache = new Map();
     // Vacantes de una sección con un conjunto de líneas extra paradas los domingos.
@@ -3808,14 +3822,14 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
   }, [grupos, diasMes, iDesde, desdeEf, paradasDraft, paradasGuardadas, turnoSel, programacion, vacantesTotal]);
   const [verConsejo, setVerConsejo] = useState(true);
   function pararDomingos(lineas) {
-    const isos = diasMes.filter(d => d.idx === 6 && d.iso >= desdeEf).map(d => d.iso);
+    const isos = diasMes.filter(d => d.esp && d.iso >= desdeEf).map(d => d.iso);
     setParadasDraft(p => {
       const n = { ...p };
       isos.forEach(iso => { const cur = paradasDe(turnoSel, iso); n[`${turnoSel}|${iso}`] = [...cur, ...lineas.filter(l => !cur.includes(l))]; });
       return n;
     });
     setSinGuardarMes(true);
-    onToast(`Paradas los domingos: ${lineas.join(", ")}. Presiona “Generar mes” y después “Guardar mes”.`);
+    onToast(`Paradas los domingos y feriados: ${lineas.join(", ")}. Presiona “Generar mes” y después “Guardar mes”.`);
   }
   const dotObj = useMemo(() => dotacionObjetivo(colaboradores, turnoSel, leerConfigDotacion()), [colaboradores, turnoSel]);
   const refExtras = (a) => dotObj.secciones.find(x => x.nombre === a);
@@ -3879,7 +3893,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
     setSinGuardarMes(true);
   }
   const isosMes = () => diasMes.map(d => d.iso);
-  const isosDomingos = () => diasMes.filter(d => d.idx === 6).map(d => d.iso);
+  const isosDomingos = () => diasMes.filter(d => d.esp).map(d => d.iso);
 
   async function guardarMes() {
     if (personasMes.length === 0) return;
@@ -3912,7 +3926,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
 
   function descargarExcelMes() {
     if (typeof XLSX === "undefined") { onToast("No se pudo cargar el generador de Excel.", "error"); return; }
-    const encDia = (d) => `${d.idx === 6 ? "DOM" : DIAS_CORTOS[d.idx]} ${d.num}`;
+    const encDia = (d) => `${d.feriado ? "FER" : d.idx === 6 ? "DOM" : DIAS_CORTOS[d.idx]} ${d.num}`;
     const libro = XLSX.utils.book_new();
     // 1) Resumen
     const res = [["Área", "Cargo", "Personas", "Días que cumple", "Días evaluados", "Faltan (día más crítico)", "Día más crítico", `Vacantes para cumplir todos los días desde ${fmt(desdeEf)}`]];
@@ -3935,7 +3949,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
     hR["!cols"] = [{ wch: 22 }, { wch: 24 }, { wch: 10 }, { wch: 15 }, { wch: 14 }, { wch: 22 }, { wch: 20 }, { wch: 40 }];
     XLSX.utils.book_append_sheet(libro, hR, "Resumen");
     // 2) Turnos por persona
-    const encT = ["Área", "Cargo", "Colaborador", "RUT", ...diasMes.map(encDia), "Días trabajados", `Domingos (máx. ${MAX_DOMINGOS_MES})`, `Máx. días seguidos (máx. ${MAX_DIAS_SEGUIDOS})`];
+    const encT = ["Área", "Cargo", "Colaborador", "RUT", ...diasMes.map(encDia), "Días trabajados", `Domingos y feriados (máx. ${MAX_DOMINGOS_MES})`, `Máx. días seguidos (máx. ${MAX_DIAS_SEGUIDOS})`];
     const filasT = [];
     areasConDatos.forEach(a => analisis.porArea[a].grupos.forEach(g => g.miembros.forEach(c => {
       const f = filaDe.get(String(c.id));
@@ -3950,7 +3964,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
     const colIni = 4, colFin = 4 + diasMes.length - 1;
     for (let c = 0; c < encT.length; c++) {
       const ref = XLSX.utils.encode_cell({ r: 0, c });
-      const esDom = c >= colIni && c <= colFin && diasMes[c - colIni].idx === 6;
+      const esDom = c >= colIni && c <= colFin && diasMes[c - colIni].esp;
       if (hT[ref]) hT[ref].s = { font: { bold: true, color: { rgb: esDom ? "C65911" : "000000" } }, fill: { fgColor: { rgb: esDom ? "FCE4D6" : "F2F2F2" } }, alignment: { horizontal: "center", vertical: "center", wrapText: true }, border: bordes };
     }
     for (let r = 1; r <= filasT.length; r++) {
@@ -3996,7 +4010,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
     const hL = XLSX.utils.aoa_to_sheet([
       ["Turnos del mes", `${etiquetaTurno(TURNOS.find(t => t.key === turnoSel), colaboradores)} · ${mesSel}`],
       ["Generado desde", fmt(desdeEf)],
-      ["Reglas", `Nadie trabaja más de ${MAX_DIAS_SEGUIDOS} días seguidos y nadie trabaja más de ${MAX_DOMINGOS_MES} domingos en el mes.`],
+      ["Reglas", `Nadie trabaja más de ${MAX_DIAS_SEGUIDOS} días seguidos y nadie trabaja más de ${MAX_DOMINGOS_MES} domingos o feriados en el mes (se suman). Feriados del mes: ${diasMes.filter(d => d.feriado).map(d => `${fmt(d.iso)} ${d.feriado}`).join(", ") || "ninguno"}.`],
       [],
       ["Hoja", "Qué muestra"],
       ["Resumen", "Por área y cargo: cuántos días cumple, el día más crítico y cuántas personas (vacantes) faltan para cumplir todos los días. Abajo, la referencia de requerido + extras por línea."],
@@ -4015,8 +4029,8 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
   const totalFaltaArea = (a) => analisis.porArea[a].faltan.reduce((s, x) => s + x, 0);
   const diasNoCumple = diasMes.filter((_, i) => diaActivo[i] && AREAS_TURNO.some(a => analisis.porArea[a].faltan[i] > 0)).length;
   const diasEval = diaActivo.filter(Boolean).length;
-  const thDia = (d) => `border-b border-slate-200 px-0 py-1 text-center text-[10px] font-medium min-w-[28px] ${d.idx === 6 ? "bg-amber-50 text-amber-700" : "text-slate-500"} ${d.idx === 0 ? "border-l border-slate-200" : ""} ${d.iso === desdeEf ? "!border-l-2 !border-l-indigo-500" : ""}`;
-  const celdaBase = (d) => `border-b border-slate-100 p-px text-center ${d.idx === 6 ? "bg-amber-50/40" : ""} ${d.idx === 0 ? "border-l border-slate-200" : ""} ${d.iso === desdeEf ? "!border-l-2 !border-l-indigo-500" : ""}`;
+  const thDia = (d) => `border-b border-slate-200 px-0 py-1 text-center text-[10px] font-medium min-w-[28px] ${d.feriado ? "bg-rose-50 text-rose-700" : d.idx === 6 ? "bg-amber-50 text-amber-700" : "text-slate-500"} ${d.idx === 0 ? "border-l border-slate-200" : ""} ${d.iso === desdeEf ? "!border-l-2 !border-l-indigo-500" : ""}`;
+  const celdaBase = (d) => `border-b border-slate-100 p-px text-center ${d.feriado ? "bg-rose-50/50" : d.idx === 6 ? "bg-amber-50/40" : ""} ${d.idx === 0 ? "border-l border-slate-200" : ""} ${d.iso === desdeEf ? "!border-l-2 !border-l-indigo-500" : ""}`;
 
   return (
     <div className="space-y-4">
@@ -4055,13 +4069,13 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
           className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50">
           Descargar Excel
         </button>
-        <span className="text-[11px] text-slate-400">Reglas: máx. {MAX_DIAS_SEGUIDOS} días seguidos y máx. {MAX_DOMINGOS_MES} domingos al mes por persona.</span>
+        <span className="text-[11px] text-slate-400">Reglas: máx. {MAX_DIAS_SEGUIDOS} días seguidos y máx. {MAX_DOMINGOS_MES} domingos o feriados al mes por persona (se suman).{diasMes.some(d => d.feriado) && <> Feriados: {diasMes.filter(d => d.feriado).map(d => `${fmt(d.iso)} ${d.feriado}`).join(", ")}.</>}</span>
       </div>
 
       {incumplenMes.length > 0 ? (
         <div className="rounded-xl bg-red-50 border border-red-200 px-4 py-2.5 text-xs text-red-700 flex items-start gap-2">
           <AlertTriangle size={14} className="shrink-0 mt-0.5" />
-          <span>{incumplenMes.length} persona(s) no cumplen las reglas: {incumplenMes.slice(0, 5).map(f => `${nombreCompleto(f.c)} (${[f.exceSeguidos ? `${f.maxSeguidos} días seguidos hasta el ${fmt(f.finRun)}` : "", f.excede ? `${f.domingos} domingos` : ""].filter(Boolean).join(" y ")})`).join(", ")}{incumplenMes.length > 5 ? "…" : ""}. No se puede guardar hasta corregirlo.</span>
+          <span>{incumplenMes.length} persona(s) no cumplen las reglas: {incumplenMes.slice(0, 5).map(f => `${nombreCompleto(f.c)} (${[f.exceSeguidos ? `${f.maxSeguidos} días seguidos hasta el ${fmt(f.finRun)}` : "", f.excede ? `${f.domingos} domingos/feriados` : ""].filter(Boolean).join(" y ")})`).join(", ")}{incumplenMes.length > 5 ? "…" : ""}. No se puede guardar hasta corregirlo.</span>
         </div>
       ) : sinAsignarMes.length > 0 ? (
         <div className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-2.5 text-xs text-amber-800">
@@ -4097,7 +4111,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
                     {diasMes.map(d => (
                       <th key={d.iso} className="px-px py-0.5">
                         <button onClick={() => alternarParadaDia(d.iso)} title="Parar / operar todas las líneas este día"
-                          className={`w-7 rounded py-0.5 font-medium hover:bg-slate-100 ${d.idx === 6 ? "text-amber-700 bg-amber-50" : "text-slate-500"}`}>
+                          className={`w-7 rounded py-0.5 font-medium hover:bg-slate-100 ${d.feriado ? "text-rose-700 bg-rose-50" : d.idx === 6 ? "text-amber-700 bg-amber-50" : "text-slate-500"}`}>
                           <div>{DIAS_CORTOS[d.idx].slice(0, 2)}</div><div className="text-slate-700">{d.num}</div>
                         </button>
                       </th>
@@ -4113,7 +4127,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
                           <td className="sticky left-0 z-10 bg-white pl-5 pr-2 py-0.5 text-slate-700 whitespace-nowrap">
                             {l}
                             <button onClick={() => alternarParadasEn([l], isosMes())} className="ml-1.5 text-[9px] text-indigo-600 hover:underline">todo el mes</button>
-                            <button onClick={() => alternarParadasEn([l], isosDomingos())} className="ml-1 text-[9px] text-indigo-600 hover:underline">domingos</button>
+                            <button onClick={() => alternarParadasEn([l], isosDomingos())} className="ml-1 text-[9px] text-indigo-600 hover:underline">dom. y feriados</button>
                           </td>
                           {diasMes.map(d => {
                             const parada = esParada(l, d.iso);
@@ -4173,16 +4187,16 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
       {(consejo.plan.length > 0 || vacantesTotal > 0) && (
         <Card className="!p-0 overflow-hidden !border-sky-200">
           <button onClick={() => setVerConsejo(v => !v)} className="w-full flex items-center justify-between px-4 py-3 text-left bg-sky-50">
-            <span className="text-sm font-semibold text-sky-900">💡 Consejo: qué líneas parar los domingos para necesitar menos personas</span>
+            <span className="text-sm font-semibold text-sky-900">💡 Consejo: qué líneas parar los domingos y feriados para necesitar menos personas</span>
             <span className="text-xs text-sky-700">{verConsejo ? "Ocultar" : "Mostrar"}</span>
           </button>
           {verConsejo && (
             <div className="border-t border-sky-100">
               {consejo.plan.length === 0 ? (
-                <p className="px-4 py-3 text-xs text-slate-600">Parar más líneas los domingos ya no baja las vacantes: lo que falta viene de los días de semana o de cargos con muy poca gente.</p>
+                <p className="px-4 py-3 text-xs text-slate-600">Parar más líneas los domingos y feriados ya no baja las vacantes: lo que falta viene de los días de semana o de cargos con muy poca gente.</p>
               ) : (
                 <div className="p-4 space-y-2">
-                  <p className="text-xs text-slate-700">Cada persona puede trabajar solo {MAX_DOMINGOS_MES} domingos al mes, así que los domingos son los que más gente piden. Si paras estas líneas <strong>todos los domingos desde el {fmt(desdeEf)}</strong>, en este orden:</p>
+                  <p className="text-xs text-slate-700">Cada persona puede trabajar solo {MAX_DOMINGOS_MES} domingos o feriados al mes, así que esos días son los que más gente piden. Si paras estas líneas <strong>todos los domingos y feriados desde el {fmt(desdeEf)}</strong>, en este orden:</p>
                   <ol className="space-y-1.5">
                     {consejo.plan.map((x, i) => (
                       <li key={x.linea} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2 text-xs">
@@ -4204,8 +4218,8 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
                 <div className="overflow-x-auto border-t border-slate-100">
                   <table className="text-xs border-collapse w-full min-w-[520px]">
                     <thead><tr className="bg-slate-50 text-slate-600">
-                      <th className="px-3 py-2 text-left font-semibold">Si paro solo esta línea los domingos</th>
-                      <th className="px-2 py-2 text-center font-semibold">Puestos que libera cada domingo</th>
+                      <th className="px-3 py-2 text-left font-semibold">Si paro solo esta línea los domingos y feriados</th>
+                      <th className="px-2 py-2 text-center font-semibold">Puestos que libera cada día</th>
                       <th className="px-2 py-2 text-center font-semibold">Vacantes que bajan</th>
                     </tr></thead>
                     <tbody>
@@ -4252,11 +4266,11 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
               <tr className="bg-slate-50">
                 <th rowSpan={2} className="sticky left-0 z-10 bg-slate-50 border-b border-r border-slate-200 px-3 py-2 text-left text-xs font-medium text-slate-500 min-w-[220px]">Cargo / colaborador</th>
                 {gruposSemanaMes.map(g => <th key={g.lunes} colSpan={g.n} className="border-b border-l border-slate-200 px-1 py-1 text-center text-[10px] font-medium text-slate-500">Sem. {fmt(g.lunes)}</th>)}
-                <th rowSpan={2} className="border-b border-l border-slate-200 px-2 py-2 text-center text-[11px] font-medium text-amber-700">Dom.<br />(máx {MAX_DOMINGOS_MES})</th>
+                <th rowSpan={2} className="border-b border-l border-slate-200 px-2 py-2 text-center text-[11px] font-medium text-amber-700">Dom./fer.<br />(máx {MAX_DOMINGOS_MES})</th>
                 <th rowSpan={2} className="border-b border-slate-200 px-2 py-2 text-center text-[11px] font-medium text-slate-500">Seguidos<br />(máx {MAX_DIAS_SEGUIDOS})</th>
               </tr>
               <tr className="bg-slate-50">
-                {diasMes.map(d => <th key={d.iso} className={thDia(d)}><div>{DIAS_CORTOS[d.idx].slice(0, 2)}</div><div className="text-slate-700">{d.num}</div></th>)}
+                {diasMes.map(d => <th key={d.iso} className={thDia(d)} title={d.feriado ? `Feriado: ${d.feriado}` : undefined}><div>{d.feriado ? "Fer" : DIAS_CORTOS[d.idx].slice(0, 2)}</div><div className="text-slate-700">{d.num}</div></th>)}
               </tr>
             </thead>
             <tbody>
