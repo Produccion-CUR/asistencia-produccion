@@ -3666,7 +3666,17 @@ function simularGrupo({ personas, dias, desde, extra = 0, maxDom = MAX_DOMINGOS_
     if (d.dom) {
       const eleg = P.filter(p => activo(p) && p.run < MAX_DIAS_SEGUIDOS && p.dom < maxDom)
         .sort((a, b) => (plan.ids.has(b.id) - plan.ids.has(a.id)) || a.dom - b.dom || b.run - a.run || h(a) - h(b));
-      trabajan = new Set(eleg.slice(0, Math.min(eleg.length, plan.n)).map(p => p.id));
+      // Además de los necesarios, trabaja el domingo todo el que todavía puede (le queda cupo de domingos y no llega
+      // a 7 seguidos), siempre que ese cupo no haga falta para cubrir los domingos que vienen. El último domingo
+      // del mes no hay nada que guardar, así que trabajan todos los que pueden.
+      let n = Math.min(eleg.length, plan.n);
+      if (Dde(d) > 0) {
+        let necesidadFutura = 0; for (let x = i + 1; x < dias.length; x++) if (dias[x].dom) necesidadFutura += Dde(dias[x]);
+        const cupo = P.reduce((a, p) => a + Math.max(0, maxDom - p.dom), 0);
+        const extra = Math.max(0, cupo - n - necesidadFutura);
+        n = Math.min(eleg.length, n + extra);
+      }
+      trabajan = new Set(eleg.slice(0, n).map(p => p.id));
     } else {
       // Si ese día no se necesita a nadie del cargo (sus líneas están paradas), todos descansan.
       const base = (!sinDemanda && Dde(d) === 0) ? [] : P.filter(p => activo(p) && p.run < MAX_DIAS_SEGUIDOS && plan.descansoEn.get(p.id) !== i);
