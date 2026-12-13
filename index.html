@@ -3785,12 +3785,45 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
         (a.apellidoPaterno || "").localeCompare(b.apellidoPaterno || "") || (a.nombre || "").localeCompare(b.nombre || ""));
   }, [colaboradores, programacion, semanasMes, turnoSel, mesSel, ultimoDiaMes]);
 
+  // Días que ya pasaron en que la persona no vino (asistencia marcada como Falta, Licencia, Vacaciones o Día libre)
+  // y estaba programada para trabajar: se pasan a libre automáticamente, para que la cuenta de días seguidos,
+  // domingos y el análisis usen lo que realmente pasó.
+  const [ausenciasAplicadas, setAusenciasAplicadas] = useState([]);
+  const ausenciasMes = useMemo(() => {
+    const m = new Map();
+    const hoy = today();
+    (registros || []).forEach(r => {
+      const f = String(r.fecha).slice(0, 10);
+      if (f.slice(0, 7) === mesSel && f <= hoy && r.estado && r.estado !== "A") m.set(`${String(r.colabId)}|${f}`, r.estado);
+    });
+    return m;
+  }, [registros, mesSel]);
+  const aplicarAusencias = (borr) => {
+    const n = { ...borr }, cambios = [];
+    ausenciasMes.forEach((estado, clave) => {
+      const [id, iso] = clave.split("|");
+      const k = `${lunesDe(iso)}|${id}`, idx = (fechaDeISO(iso).getDay() + 6) % 7;
+      const t = n[k];
+      if (t && t[idx] === "T") { n[k] = t.slice(0, idx) + "L" + t.slice(idx + 1); cambios.push({ id, iso, estado }); }
+    });
+    return { n, cambios };
+  };
   useEffect(() => {
     const m = {};
     programacion.filter(r => r.turno === turnoSel && semanasMes.includes(r.semana)).forEach(r => { m[`${r.semana}|${r.colabId}`] = String(r.dias); });
-    setBorradorMes(m);
-    setSinGuardarMes(false);
+    const { n, cambios } = aplicarAusencias(m);
+    setBorradorMes(n);
+    setAusenciasAplicadas(cambios);
+    setSinGuardarMes(cambios.length > 0);
   }, [mesSel, turnoSel, cargando]);
+  // Si la asistencia se carga o cambia después, se vuelve a aplicar sobre el borrador actual.
+  useEffect(() => {
+    setBorradorMes(prev => {
+      const { n, cambios } = aplicarAusencias(prev);
+      if (cambios.length) { setAusenciasAplicadas(a => [...a, ...cambios]); setSinGuardarMes(true); return n; }
+      return prev;
+    });
+  }, [ausenciasMes]);
 
   const progPorSemanaPersona = useMemo(() => { const m = new Map(); programacion.forEach(r => m.set(`${r.semana}|${r.colabId}`, String(r.dias || ""))); return m; }, [programacion]);
   // Letra (T/L/-) de una persona en cualquier fecha: del borrador si la semana es del mes, si no de lo guardado.
@@ -4037,7 +4070,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
       else ok = false;
     }
     setGuardando(false);
-    if (ok) setSinGuardarMes(false);
+    if (ok) { setSinGuardarMes(false); setAusenciasAplicadas([]); }
     onToast(ok ? `Turnos de ${mesSel} guardados` : "No se pudo guardar. Revisa que el script de Google esté actualizado (versión 6).", ok ? "ok" : "error");
   }
 
@@ -4203,6 +4236,15 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
           {sinAsignarMes.length} persona(s) tienen días sin turno desde el {fmt(desdeEf)}. Presiona “Generar mes desde {fmt(desdeEf)}”.
         </div>
       ) : null}
+
+      {ausenciasAplicadas.length > 0 && (
+        <div className="rounded-xl bg-sky-50 border border-sky-200 px-4 py-3 text-xs text-sky-900">
+          <p className="font-semibold">Se pasaron a libre {ausenciasAplicadas.length} día(s) en que la persona no vino (según la asistencia). Presiona “Guardar mes” para dejarlo guardado.</p>
+          <p className="mt-1 text-sky-800">
+            {ausenciasAplicadas.slice(0, 12).map(a => { const c = personasMes.find(x => String(x.id) === a.id); return `${c ? nombreCompleto(c) : a.id} (${fmt(a.iso)}, ${ESTADO_MAP[a.estado]?.label || a.estado})`; }).join(" · ")}{ausenciasAplicadas.length > 12 ? ` y ${ausenciasAplicadas.length - 12} más` : ""}
+          </p>
+        </div>
+      )}
 
       {libreNoProg.length > 0 && (
         <div className="rounded-xl bg-violet-50 border border-violet-200 px-4 py-3 text-xs text-violet-900">
