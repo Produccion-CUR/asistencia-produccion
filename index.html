@@ -214,7 +214,21 @@ const ESTADOS_ASIST = [
   { key: "F", label: "Falta", Icon: XCircle, bg: "bg-red-500", light: "bg-red-100", texto: "text-red-700", ring: "ring-red-400" },
   { key: "L", label: "Licencia", Icon: Stethoscope, bg: "bg-blue-500", light: "bg-blue-100", texto: "text-blue-700", ring: "ring-blue-400" },
   { key: "V", label: "Vacaciones", Icon: Palmtree, bg: "bg-amber-500", light: "bg-amber-100", texto: "text-amber-700", ring: "ring-amber-400" },
+  { key: "D", label: "Día libre", Icon: Moon, bg: "bg-slate-500", light: "bg-slate-200", texto: "text-slate-700", ring: "ring-slate-400" },
 ];
+
+// Fecha a formato aaaa-mm-dd (acepta aaaa-mm-dd, dd-mm-aaaa, dd/mm/aaaa y número de serie de Excel).
+function normalizarFecha(v) {
+  if (v === null || v === undefined || v === "") return "";
+  if (/^\d{5}(\.\d+)?$/.test(String(v).trim())) v = Number(v);
+  if (typeof v === "number" && v > 20000 && v < 80000) { const d = new Date(Math.round((v - 25569) * 86400000)); return d.toISOString().slice(0, 10); }
+  const t = String(v).trim();
+  let m = t.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (m) return `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}`;
+  m = t.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
+  if (m) return `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`;
+  return "";
+}
 const ESTADO_MAP = Object.fromEntries(ESTADOS_ASIST.map(e => [e.key, e]));
 
 const OPCIONES_JEFE = [
@@ -354,9 +368,9 @@ function normalizarEstadoLaboralImportado(valorRaw) {
 // formato que parseCSV: filas como objetos con encabezados en minúscula y
 // todos los valores como texto.
 function parseExcel(buffer) {
-  const libro = XLSX.read(buffer, { type: "array" });
+  const libro = XLSX.read(buffer, { type: "array", cellDates: true });
   const hoja = libro.Sheets[libro.SheetNames[0]];
-  const matriz = XLSX.utils.sheet_to_json(hoja, { header: 1, raw: false, defval: "", blankrows: false });
+  const matriz = XLSX.utils.sheet_to_json(hoja, { header: 1, raw: false, dateNF: "yyyy-mm-dd", defval: "", blankrows: false });
   if (matriz.length < 2) return [];
   const headers = matriz[0].map(h => String(h).trim().toLowerCase());
   return matriz.slice(1)
@@ -959,7 +973,7 @@ function TablaMensual({ colaboradores, registros, turnoSel, setTurnoSel, areaFil
         const totalA = registrosPersona.filter(r => r?.estado === "A").length;
         const totalF = registrosPersona.filter(r => r?.estado === "F").length;
         const totalL = registrosPersona.filter(r => r?.estado === "L").length;
-        const totalMarcados = registrosPersona.filter(Boolean).length;
+        const totalMarcados = registrosPersona.filter(r => r && r.estado && r.estado !== "D").length;
         const pctAsist = totalMarcados ? Math.round((totalA / totalMarcados) * 100) : null;
         return { c, registrosPersona, totalA, totalF, totalL, pctAsist };
       })
@@ -1135,6 +1149,7 @@ function PantallaAsistencia({
     return colaboradores
       .filter(c => !ESTADOS_INACTIVOS.includes(c.estadoJefe))
       .filter(c => (turnoMarcadoDia.get(String(c.id)) || c.turnoActual) === turnoSel)
+      .filter(c => !c.fechaIngreso || c.fechaIngreso <= fechaSel || turnoMarcadoDia.has(String(c.id)))
       .filter(c => areaFiltro === "Todos" || c.area === areaFiltro)
       .filter(c => cargoFiltro === "Todos" || c.rol === cargoFiltro)
       .filter(c => lineaFiltro === "Todas" || (lineaFiltro === "Sin línea" ? !c.linea : c.linea === lineaFiltro))
@@ -1200,11 +1215,12 @@ function PantallaAsistencia({
       const cnt = (k) => rs.filter(r => r.estado === k).length;
       const activos = colaboradores.filter(c => !ESTADOS_INACTIVOS.includes(c.estadoJefe) && c.turnoActual === t.key).length;
       const marcados = rs.length;
-      return [t.label, cnt("A"), cnt("F"), cnt("L"), cnt("V"), marcados, Math.max(0, activos - marcados), marcados ? Math.round((cnt("A") / marcados) * 100) / 100 : ""];
+      const trabajables = marcados - cnt("D");
+      return [t.label, cnt("A"), cnt("F"), cnt("L"), cnt("V"), cnt("D"), marcados, Math.max(0, activos - marcados), trabajables ? Math.round((cnt("A") / trabajables) * 100) / 100 : ""];
     });
-    const hojaRes = XLSX.utils.aoa_to_sheet([["Turno", "Asistió", "Falta", "Licencia", "Vacaciones", "Marcados", "Sin marcar (dotación actual)", "% asistencia"], ...resumenFilas]);
-    hojaRes["!cols"] = [{ wch: 8 }, { wch: 9 }, { wch: 8 }, { wch: 10 }, { wch: 12 }, { wch: 10 }, { wch: 28 }, { wch: 13 }];
-    resumenFilas.forEach((_, i) => { const ref = XLSX.utils.encode_cell({ r: i + 1, c: 7 }); if (hojaRes[ref]) hojaRes[ref].z = "0%"; });
+    const hojaRes = XLSX.utils.aoa_to_sheet([["Turno", "Asistió", "Falta", "Licencia", "Vacaciones", "Día libre", "Marcados", "Sin marcar (dotación actual)", "% asistencia (sin días libres)"], ...resumenFilas]);
+    hojaRes["!cols"] = [{ wch: 8 }, { wch: 9 }, { wch: 8 }, { wch: 10 }, { wch: 12 }, { wch: 10 }, { wch: 10 }, { wch: 28 }, { wch: 26 }];
+    resumenFilas.forEach((_, i) => { const ref = XLSX.utils.encode_cell({ r: i + 1, c: 8 }); if (hojaRes[ref]) hojaRes[ref].z = "0%"; });
     const libro = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(libro, hoja, "Asistencia");
     XLSX.utils.book_append_sheet(libro, hojaRes, "Resumen");
@@ -1220,6 +1236,23 @@ function PantallaAsistencia({
     return set;
   }, [programacion, turnoSel, fechaSel]);
   const alertasLibreDia = visibles.filter(c => libresHoy.has(String(c.id)) && estadoLocal[c.id]?.estado === "A");
+  // Quién tenía turno programado (T) ese día: para avisar si se marca "Día libre" sin estar programado.
+  const trabajaHoy = useMemo(() => {
+    const set = new Set();
+    const lunes = lunesDe(fechaSel);
+    const idx = (fechaDeISO(fechaSel).getDay() + 6) % 7;
+    (programacion || []).forEach(r => { if (r.turno === turnoSel && r.semana === lunes && String(r.dias || "")[idx] === "T") set.add(String(r.colabId)); });
+    return set;
+  }, [programacion, turnoSel, fechaSel]);
+  const libreNoProgramado = visibles.filter(c => trabajaHoy.has(String(c.id)) && estadoLocal[c.id]?.estado === "D");
+  const libresSinMarcar = visibles.filter(c => libresHoy.has(String(c.id)) && !estadoLocal[c.id]?.estado);
+  function marcarLibresProgramados() {
+    setEstadoLocal(prev => {
+      const next = { ...prev };
+      libresSinMarcar.forEach(c => { next[c.id] = { ...next[c.id], estado: "D" }; });
+      return next;
+    });
+  }
   const resumen = ESTADOS_ASIST.map(e => ({
     ...e,
     count: visibles.filter(c => estadoLocal[c.id]?.estado === e.key).length,
@@ -1306,6 +1339,21 @@ function PantallaAsistencia({
         </div>
       )}
 
+      {libreNoProgramado.length > 0 && (
+        <div className="rounded-xl bg-violet-50 border border-violet-200 px-4 py-3 text-xs text-violet-900">
+          <p className="font-semibold flex items-center gap-2"><AlertTriangle size={14} /> {libreNoProgramado.length} persona(s) marcada(s) con día libre pero tenían turno programado</p>
+          <p className="mt-1">{libreNoProgramado.map(nombreCompleto).join(" · ")}</p>
+        </div>
+      )}
+
+      {libresSinMarcar.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-xl bg-slate-50 border border-slate-200 px-4 py-2.5 text-xs text-slate-700">
+          <Moon size={14} />
+          <span>Según “Turnos del mes”, {libresSinMarcar.length} persona(s) tienen día libre hoy y aún no están marcadas.</span>
+          <button onClick={marcarLibresProgramados} className="rounded-lg bg-slate-700 text-white px-3 py-1 text-xs font-medium hover:bg-slate-800">Marcar día libre</button>
+        </div>
+      )}
+
       {modoJefe && (
         <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 bg-white border border-slate-200 rounded-xl px-3 py-2 w-fit">
           <span className="font-medium">Excel de asistencia (todos los turnos) del día</span>
@@ -1369,6 +1417,9 @@ function PantallaAsistencia({
                         <div className="min-w-0">
                           <p className="font-medium text-slate-900 leading-tight">{nombreCompleto(c)}</p>
                           {c.rut && <p className="text-[11px] text-slate-400 leading-tight">{c.rut}</p>}
+                          {actual.estado === "D" && trabajaHoy.has(String(c.id)) && (
+                            <span className="inline-block mt-0.5 rounded px-1.5 text-[10px] font-semibold bg-violet-500 text-white">⚠ Tenía turno programado</span>
+                          )}
                           {libresHoy.has(String(c.id)) && (
                             <span className={`inline-block mt-0.5 rounded px-1.5 text-[10px] font-semibold ${actual.estado === "A" ? "bg-orange-400 text-white" : "bg-slate-200 text-slate-600"}`}>
                               {actual.estado === "A" ? "⚠ Día libre: asistió" : "Día libre"}
@@ -2187,7 +2238,7 @@ function ModalCambioLote({ colaboradoresSeleccionados, todosColaboradores, super
 function ModalNuevoColaborador({ colaboradores, saveColaboradores, onToast, onClose }) {
   const [form, setForm] = useState({
     rut: "", nombre: "", apellidoPaterno: "", apellidoMaterno: "",
-    area: AREAS[0], linea: "", rol: ROLES[0], turnoActual: "T1", estadoJefe: "activo", casillero: "",
+    area: AREAS[0], linea: "", rol: ROLES[0], turnoActual: "T1", estadoJefe: "activo", casillero: "", fechaIngreso: "",
   });
   const [guardando, setGuardando] = useState(false);
 
@@ -2219,6 +2270,7 @@ function ModalNuevoColaborador({ colaboradores, saveColaboradores, onToast, onCl
       turnoActual: form.turnoActual,
       estadoJefe: form.estadoJefe,
       casillero: form.casillero.trim(),
+      fechaIngreso: form.fechaIngreso || "",
     };
     const ok = await saveColaboradores([...colaboradores, nuevo]);
     setGuardando(false);
@@ -2272,6 +2324,10 @@ function ModalNuevoColaborador({ colaboradores, saveColaboradores, onToast, onCl
           <div>
             <label className="text-xs text-slate-500 mb-1 block">Casillero</label>
             <input value={form.casillero} onChange={e => set("casillero", e.target.value)} className={inputBase} />
+          </div>
+          <div className="col-span-2">
+            <label className="text-xs text-slate-500 mb-1 block">Fecha de ingreso</label>
+            <input type="date" value={form.fechaIngreso} onChange={e => set("fechaIngreso", e.target.value)} className={inputBase} />
           </div>
           <div className="col-span-2">
             <label className="text-xs text-slate-500 mb-1 block">Estado laboral</label>
@@ -2515,6 +2571,13 @@ function PantallaEstadoLaboral({
     setEditandoCasillero(null);
   }
 
+  async function guardarFechaIngreso(id, fecha) {
+    const actualizado = { ...colaboradores.find(c => c.id === id), fechaIngreso: fecha || "" };
+    const nuevos = colaboradores.map(c => c.id === id ? actualizado : c);
+    const ok = await saveColaboradoresUpsert(nuevos, [actualizado], "id");
+    if (!ok) onToast("No se pudo guardar la fecha de ingreso", "error");
+  }
+
   async function guardarRol(id, rol) {
     const actualizado = { ...colaboradores.find(c => c.id === id), rol };
     const nuevos = colaboradores.map(c => c.id === id ? actualizado : c);
@@ -2612,11 +2675,11 @@ function PantallaEstadoLaboral({
   function descargarPlantilla() {
     // Excel directo (si la librería no cargó, se cae al CSV de siempre).
     if (typeof XLSX !== "undefined") {
-      const encabezados = ["rut", "nombre", "apellido_paterno", "apellido_materno", "area", "rol", "turno", "casillero", "estado_laboral", "recomendacion_bd_dotacion"];
+      const encabezados = ["rut", "nombre", "apellido_paterno", "apellido_materno", "area", "rol", "turno", "casillero", "fecha_ingreso", "estado_laboral", "recomendacion_bd_dotacion"];
       const datos = [
         encabezados,
-        ["11222333-4", "Juan", "Pérez", "Soto", "Selección", "Operario de Packing", "T1", "C-11", "activo", ""],
-        ["22333444-5", "María", "López", "Díaz", "Lavado", "Movilizador", "T2", "C-12", "desvinculado_temporada", "Volver A Llamar"],
+        ["11222333-4", "Juan", "Pérez", "Soto", "Selección", "Operario de Packing", "T1", "C-11", "01-12-2026", "activo", ""],
+        ["22333444-5", "María", "López", "Díaz", "Lavado", "Movilizador", "T2", "C-12", "", "desvinculado_temporada", "Volver A Llamar"],
       ];
       const hoja = XLSX.utils.aoa_to_sheet(datos);
       hoja["!cols"] = encabezados.map(h => ({ wch: Math.max(14, h.length + 2) }));
@@ -2625,6 +2688,7 @@ function PantallaEstadoLaboral({
         ["area", AREAS.join(", ")],
         ["rol", ROLES.join(", ")],
         ["turno", TURNOS.map(t => t.key).join(", ")],
+        ["fecha_ingreso", "dd-mm-aaaa (por ejemplo 01-12-2026). Opcional: si se deja vacía se conserva la actual."],
         ["estado_laboral", OPCIONES_JEFE.map(o => o.key).join(", ")],
         ["recomendacion_bd_dotacion", "Volver A Llamar, No Volver A Llamar, o vacío"],
         ["Nota", "Borra las 2 filas de ejemplo antes de importar. Se lee solo la primera hoja."],
@@ -2636,7 +2700,7 @@ function PantallaEstadoLaboral({
       XLSX.writeFile(libro, "plantilla_colaboradores.xlsx");
       return;
     }
-    const contenido = "rut,nombre,apellido_paterno,apellido_materno,area,rol,turno,casillero,estado_laboral,recomendacion_bd_dotacion\n11222333-4,Juan,Pérez,Soto,Selección,Operario de Packing,T1,C-11,activo,\n22333444-5,María,López,Díaz,Lavado,Movilizador,T2,C-12,desvinculado_temporada,Volver A Llamar\n";
+    const contenido = "rut,nombre,apellido_paterno,apellido_materno,area,rol,turno,casillero,fecha_ingreso,estado_laboral,recomendacion_bd_dotacion\n11222333-4,Juan,Pérez,Soto,Selección,Operario de Packing,T1,C-11,01-12-2026,activo,\n22333444-5,María,López,Díaz,Lavado,Movilizador,T2,C-12,,desvinculado_temporada,Volver A Llamar\n";
     const blob = new Blob([contenido], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -2683,6 +2747,7 @@ function PantallaEstadoLaboral({
           const turnoCsv = (fila.turno || fila.turnoactual || "").trim();
           const estadoCsv = (fila.estadolaboral || fila["estado laboral"] || fila.estado_laboral || "").trim();
           const casilleroCsv = (fila.casillero || "").trim();
+          const ingresoCsv = normalizarFecha(fila.fecha_ingreso ?? fila["fecha de ingreso"] ?? fila["fecha ingreso"] ?? fila.fechaingreso ?? fila.ingreso ?? "");
           const recomendacion = (fila.recomendacion_bd_dotacion || fila["recomendacion bd dotacion"] || fila.recomendacion || "").trim();
 
           const existente = rut ? colabPorRut.get(rut) : null;
@@ -2701,6 +2766,7 @@ function PantallaEstadoLaboral({
               turnoActual: turnoCsv ? (TURNOS.some(t => t.key === turnoCsv.toUpperCase()) ? turnoCsv.toUpperCase() : existente.turnoActual) : existente.turnoActual,
               estadoJefe: estadoCsv ? normalizarEstadoLaboralImportado(estadoCsv) : existente.estadoJefe,
               casillero: casilleroCsv || existente.casillero,
+              fechaIngreso: ingresoCsv || existente.fechaIngreso || "",
               recomendacion: recomendacion || existente.recomendacion || "",
             };
             actualizables.push({ existente, actualizado });
@@ -2718,7 +2784,7 @@ function PantallaEstadoLaboral({
           const estadoJefe = normalizarEstadoLaboralImportado(estadoCsv);
 
           const nuevoId = siguienteId++;
-          nuevos.push({ id: nuevoId, rut, nombre: nombreCsv, apellidoPaterno: apellidoPaternoCsv, apellidoMaterno: apellidoMaternoCsv, area, linea: lineaNorm, rol, turnoActual, estadoJefe, casillero: casilleroCsv, recomendacion });
+          nuevos.push({ id: nuevoId, rut, nombre: nombreCsv, apellidoPaterno: apellidoPaternoCsv, apellidoMaterno: apellidoMaternoCsv, area, linea: lineaNorm, rol, turnoActual, estadoJefe, casillero: casilleroCsv, fechaIngreso: ingresoCsv, recomendacion });
           existentesNombres.add(nombreCompletoFila.trim().toLowerCase());
         });
 
@@ -2792,7 +2858,7 @@ function PantallaEstadoLaboral({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <p className="text-sm font-medium text-slate-900">Importar colaboradores</p>
-            <p className="text-xs text-slate-500 mt-0.5">Columnas: rut, nombre, apellido_paterno, apellido_materno, area, rol, turno, casillero, estado_laboral, recomendacion_bd_dotacion (opcional).</p>
+            <p className="text-xs text-slate-500 mt-0.5">Columnas: rut, nombre, apellido_paterno, apellido_materno, area, rol, turno, casillero, fecha_ingreso (dd-mm-aaaa), estado_laboral, recomendacion_bd_dotacion (opcional).</p>
           </div>
           <div className="flex gap-2 shrink-0">
             <button onClick={descargarPlantilla} className="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50">
@@ -2941,6 +3007,7 @@ function PantallaEstadoLaboral({
               <th className="px-4 py-3 font-medium">Turno</th>
               <th className="px-4 py-3 font-medium">Supervisor</th>
               <th className="px-4 py-3 font-medium">Casillero</th>
+              <th className="px-4 py-3 font-medium">Ingreso</th>
               <th className="px-4 py-3 font-medium">Estado laboral</th>
               <th className="px-4 py-3 font-medium">Recomendación</th>
             </tr>
@@ -3063,6 +3130,11 @@ function PantallaEstadoLaboral({
                       {c.casillero || "—"} <Pencil size={12} />
                     </button>
                   )}
+                </td>
+                <td className="px-4 py-3">
+                  <input type="date" value={c.fechaIngreso || ""} title="Fecha de ingreso"
+                    onChange={e => guardarFechaIngreso(c.id, e.target.value)}
+                    className="text-xs rounded-lg border border-slate-200 px-1.5 py-1 text-slate-600 bg-white" />
                 </td>
                 <td className="px-4 py-3">
                   <select
@@ -3535,8 +3607,8 @@ const ORDEN_SECCIONES = ["Jefaturas", ...SECCIONES_TURNO.map(g => g.nombre), "Ot
 // extra: cantidad de "vacantes" (personas nuevas) que se suman para el cálculo de cuántas faltan.
 // ---------------------------------------------------------------------------
 function simularGrupo({ personas, dias, desde, extra = 0, maxDom = MAX_DOMINGOS_MES }) {
-  const P = personas.map(p => ({ id: String(p.id), run: p.run || 0, dom: p.dom || 0, trab: 0, deuda: [...(p.deuda || [])] }));
-  for (let k = 0; k < extra; k++) P.push({ id: `vacante-${k}`, run: 0, dom: 0, trab: 0, deuda: [] });
+  const P = personas.map(p => ({ id: String(p.id), run: p.run || 0, dom: p.dom || 0, trab: 0, deuda: [...(p.deuda || [])], ini: p.ini || 0 }));
+  for (let k = 0; k < extra; k++) P.push({ id: `vacante-${k}`, run: 0, dom: 0, trab: 0, deuda: [], ini: 0 });
   const N = P.length;
   const asig = {}; P.forEach(p => { asig[p.id] = {}; });
   const trab = new Array(dias.length).fill(0), falta = new Array(dias.length).fill(0);
@@ -3558,6 +3630,8 @@ function simularGrupo({ personas, dias, desde, extra = 0, maxDom = MAX_DOMINGOS_
   let plan = null; // { j: índice del domingo, n, ids, descansoEn: Map id -> índice del día de descanso extra }
   for (let i = desde; i < dias.length; i++) {
     const d = dias[i];
+    // Quien todavía no ingresa (fecha de ingreso posterior) no cuenta ese día.
+    const activo = (p) => p.ini <= i;
     const hs = new Map(P.map(p => [p.id, hashTexto(`${p.id}|${d.iso}`)]));
     const h = (p) => hs.get(p.id);
     if (!plan || plan.j < i) {
@@ -3566,12 +3640,12 @@ function simularGrupo({ personas, dias, desde, extra = 0, maxDom = MAX_DOMINGOS_
         const n = objetivoDom(j), k = j - i; // k = días de semana que quedan antes del domingo
         // Puede trabajar el domingo sin descanso extra quien, trabajando seguido, igual descansa antes del domingo.
         const sinExtra = (p) => (MAX_DIAS_SEGUIDOS - p.run) <= k - 1;
-        const cand = P.filter(p => p.dom < maxDom).sort((a, b) =>
+        const cand = P.filter(p => p.dom < maxDom && p.ini <= j).sort((a, b) =>
           a.dom - b.dom || (sinExtra(b) - sinExtra(a)) || a.trab - b.trab || hashTexto(`${a.id}|${dias[j].iso}`) - hashTexto(`${b.id}|${dias[j].iso}`));
         const ids = new Set(cand.slice(0, n).map(p => p.id));
         // Descansos que ya van a ocurrir en la semana (al cumplir 6 seguidos), para repartir los extra.
         const carga = new Array(Math.max(k, 1)).fill(0);
-        P.forEach(p => { const o = MAX_DIAS_SEGUIDOS - p.run; if (o >= 0 && o <= k - 1) carga[o]++; });
+        P.forEach(p => { const o = MAX_DIAS_SEGUIDOS - p.run; if (activo(p) && o >= 0 && o <= k - 1) carga[o]++; });
         const descansoEn = new Map();
         if (k > 0) P.filter(p => ids.has(p.id) && !sinExtra(p) && p.run + k >= MAX_DIAS_SEGUIDOS).forEach(p => {
           let mejor = -1;
@@ -3590,11 +3664,11 @@ function simularGrupo({ personas, dias, desde, extra = 0, maxDom = MAX_DOMINGOS_
     }
     let trabajan;
     if (d.dom) {
-      const eleg = P.filter(p => p.run < MAX_DIAS_SEGUIDOS && p.dom < maxDom)
+      const eleg = P.filter(p => activo(p) && p.run < MAX_DIAS_SEGUIDOS && p.dom < maxDom)
         .sort((a, b) => (plan.ids.has(b.id) - plan.ids.has(a.id)) || a.dom - b.dom || b.run - a.run || h(a) - h(b));
       trabajan = new Set(eleg.slice(0, Math.min(eleg.length, plan.n)).map(p => p.id));
     } else {
-      const base = P.filter(p => p.run < MAX_DIAS_SEGUIDOS && plan.descansoEn.get(p.id) !== i);
+      const base = P.filter(p => activo(p) && p.run < MAX_DIAS_SEGUIDOS && plan.descansoEn.get(p.id) !== i);
       // Descanso compensatorio por feriado trabajado (art. 38 inc. 3): un día libre extra dentro de los 7 días
       // siguientes. Se reparte parejo y se aprovechan los días donde sobra gente.
       const conDeuda = base.filter(p => p.deuda.length > 0).sort((a, b) => a.deuda[0] - b.deuda[0] || h(a) - h(b));
@@ -3610,6 +3684,7 @@ function simularGrupo({ personas, dias, desde, extra = 0, maxDom = MAX_DOMINGOS_
       trabajan = new Set(base.filter(p => !compHoy.has(p.id)).map(p => p.id));
     }
     P.forEach(p => {
+      if (!activo(p)) { asig[p.id][i] = "-"; return; }
       if (trabajan.has(p.id)) { p.run++; p.trab++; if (d.dom) p.dom++; if (d.fer && !d.dom) p.deuda.push(i + 7); asig[p.id][i] = "T"; }
       else { p.run = 0; asig[p.id][i] = "L"; }
     });
@@ -3703,10 +3778,11 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
     return colaboradores
       .filter(c => !ESTADOS_INACTIVOS.includes(c.estadoJefe))
       .filter(c => c.rol !== "Jefe de Producción")
+      .filter(c => !c.fechaIngreso || c.fechaIngreso <= `${mesSel}-${String(ultimoDiaMes).padStart(2, "0")}`)
       .filter(c => c.turnoActual === turnoSel || guardados.has(String(c.id)))
       .sort((a, b) => (ROLES.indexOf(a.rol) < 0 ? 999 : ROLES.indexOf(a.rol)) - (ROLES.indexOf(b.rol) < 0 ? 999 : ROLES.indexOf(b.rol)) ||
         (a.apellidoPaterno || "").localeCompare(b.apellidoPaterno || "") || (a.nombre || "").localeCompare(b.nombre || ""));
-  }, [colaboradores, programacion, semanasMes, turnoSel]);
+  }, [colaboradores, programacion, semanasMes, turnoSel, mesSel, ultimoDiaMes]);
 
   useEffect(() => {
     const m = {};
@@ -3752,7 +3828,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
         for (let k = 1; k <= 7; k++) { const y = letra(c.id, sumarDiasISO(d.iso, k)); if (y !== "-") conocidos++; if (y === "L") libres++; }
         if (conocidos === 7 && libres < 2) sinCompensar++;
       }
-      if (x === "-" && d.iso >= desdeEf) sinAsignar++;
+      if (x === "-" && d.iso >= desdeEf && (!c.fechaIngreso || d.iso >= c.fechaIngreso)) sinAsignar++;
     });
     const exceSeguidos = maxSeguidos > MAX_DIAS_SEGUIDOS, excede = domingos > maxDom;
     return { c, maxSeguidos, finRun, domingos, trabajados, sinAsignar, feriadosTrab, sinCompensar, exceSeguidos, excede, cumple: !exceSeguidos && !excede };
@@ -3790,6 +3866,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
   const argsGrupo = (k, miembros, parFn = esParada) => ({
     personas: miembros.map(c => ({
       id: c.id,
+      ini: c.fechaIngreso && c.fechaIngreso > diasMes[0].iso ? Math.max(0, diasMes.findIndex(d => d.iso >= c.fechaIngreso)) : 0,
       run: corridaAntes(c.id, desdeEf, borradorMes),
       dom: diasMes.filter(d => d.esp && d.iso < desdeEf && letra(c.id, d.iso) === "T").length,
       // feriados trabajados antes de la fecha de inicio que todavía no tienen su descanso compensatorio
@@ -3871,6 +3948,16 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
     (registros || []).forEach(r => { if (r.estado === "A" && String(r.fecha).slice(0, 7) === mesSel) m.add(`${String(r.colabId)}|${String(r.fecha).slice(0, 10)}`); });
     return m;
   }, [registros, mesSel]);
+  const regMesD = useMemo(() => {
+    const m = new Set();
+    (registros || []).forEach(r => { if (r.estado === "D" && String(r.fecha).slice(0, 7) === mesSel) m.add(`${String(r.colabId)}|${String(r.fecha).slice(0, 10)}`); });
+    return m;
+  }, [registros, mesSel]);
+  const libreNoProg = useMemo(() => {
+    const lista = [];
+    personasMes.forEach(c => diasMes.forEach(d => { if (letra(c.id, d.iso) === "T" && regMesD.has(`${String(c.id)}|${d.iso}`)) lista.push({ c, d }); }));
+    return lista.sort((a, b) => b.d.iso.localeCompare(a.d.iso));
+  }, [personasMes, diasMes, regMesD, borradorMes]);
   const alertasLibre = useMemo(() => {
     const lista = [];
     personasMes.forEach(c => diasMes.forEach(d => { if (letra(c.id, d.iso) === "L" && regMesA.has(`${String(c.id)}|${d.iso}`)) lista.push({ c, d }); }));
@@ -3886,7 +3973,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
   const ponerLetra = (borr, id, iso, x) => {
     const k = `${lunesDe(iso)}|${id}`, idx = (fechaDeISO(iso).getDay() + 6) % 7;
     const cur = (borr[k] ?? progPorSemanaPersona.get(k) ?? "-------").padEnd(7, "-").split("");
-    cur[idx] = x;
+    cur[idx] = x === "T" || x === "L" ? x : "-";
     borr[k] = cur.join("");
   };
   function generarMes() {
@@ -4114,6 +4201,17 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
         </div>
       ) : null}
 
+      {libreNoProg.length > 0 && (
+        <div className="rounded-xl bg-violet-50 border border-violet-200 px-4 py-3 text-xs text-violet-900">
+          <p className="font-semibold flex items-center gap-2"><AlertTriangle size={14} /> {libreNoProg.length} alerta(s): marcado “Día libre” en asistencia, pero tenía turno programado</p>
+          <ul className="mt-2 space-y-0.5 max-h-40 overflow-y-auto">
+            {libreNoProg.map(a => (
+              <li key={`${a.c.id}|${a.d.iso}`}><strong>{nombreCompleto(a.c)}</strong> <span className="text-violet-700">({seccionDePersona(a.c)} · {a.c.rol})</span> · {DIAS_CORTOS[a.d.idx]} {fmt(a.d.iso)}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       {alertasLibre.length > 0 && (
         <div className="rounded-xl bg-orange-50 border border-orange-200 px-4 py-3 text-xs text-orange-900">
           <p className="font-semibold flex items-center gap-2"><AlertTriangle size={14} /> {alertasLibre.length} alerta(s): asistió alguien que tenía el día libre</p>
@@ -4288,7 +4386,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
       {/* Planilla del área */}
       <Card className="!p-0 overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-slate-100 bg-slate-50 text-[11px] text-slate-500">
-          <span><strong className="text-slate-800 text-xs">{areaSel}</strong> · {A.personas} personas · <strong>T</strong> trabaja · <strong>L</strong> libre · <span className="inline-block rounded bg-orange-400 px-1 text-white font-semibold">!</span> asistió en su libre · clic en una celda para cambiarla</span>
+          <span><strong className="text-slate-800 text-xs">{areaSel}</strong> · {A.personas} personas · <strong>T</strong> trabaja · <strong>L</strong> libre · <span className="inline-block rounded bg-orange-400 px-1 text-white font-semibold">!</span> asistió en su libre · <span className="inline-block rounded bg-violet-500 px-1 text-white font-semibold">D</span> marcado libre teniendo turno · clic en una celda para cambiarla</span>
           {areaSel === "Sin área" && <span className="text-amber-700">Estas personas no tienen área: asígnales una en Estado laboral para que cuenten.</span>}
         </div>
         <div className="overflow-x-auto">
@@ -4325,15 +4423,19 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
                         <tr key={c.id} className="hover:bg-slate-50/60">
                           <td className={`sticky left-0 z-10 border-r border-b border-slate-100 px-3 py-1 ${f.cumple ? "bg-white" : "bg-red-50"}`}>
                             <p className={`text-xs font-medium truncate max-w-[210px] ${f.cumple ? "text-slate-900" : "text-red-700"}`}>{nombreCompleto(c)}</p>
+                            {c.fechaIngreso && c.fechaIngreso.slice(0, 7) === mesSel && <p className="text-[10px] text-sky-600">Ingresa el {fmt(c.fechaIngreso)}</p>}
                           </td>
                           {diasMes.map(d => {
                             const x = letra(c.id, d.iso);
                             const alerta = x === "L" && regMesA.has(`${String(c.id)}|${d.iso}`);
+                            const alertaD = x === "T" && regMesD.has(`${String(c.id)}|${d.iso}`);
+                            const antesIngreso = c.fechaIngreso && d.iso < c.fechaIngreso;
                             return (
                               <td key={d.iso} className={celdaBase(d)}>
-                                <button onClick={() => alternarCelda(c.id, d.iso)} title={alerta ? `Asistió en su día libre (${fmt(d.iso)})` : `${nombreCompleto(c)} · ${fmt(d.iso)}`}
-                                  className={`w-full h-6 rounded text-[10px] font-semibold hover:ring-2 hover:ring-indigo-200 ${alerta ? "bg-orange-400 text-white" : x === "T" ? "bg-emerald-500 text-white" : x === "L" ? "bg-slate-200 text-slate-500" : "border border-dashed border-slate-300 text-slate-300"}`}>
-                                  {alerta ? "!" : x === "-" ? "·" : x}
+                                <button onClick={() => !antesIngreso && alternarCelda(c.id, d.iso)} disabled={antesIngreso}
+                                  title={antesIngreso ? `Ingresa el ${fmt(c.fechaIngreso)}` : alerta ? `Asistió en su día libre (${fmt(d.iso)})` : alertaD ? `Marcado día libre en asistencia, pero tenía turno (${fmt(d.iso)})` : `${nombreCompleto(c)} · ${fmt(d.iso)}`}
+                                  className={`w-full h-6 rounded text-[10px] font-semibold ${antesIngreso ? "bg-slate-50 text-slate-300 cursor-not-allowed" : "hover:ring-2 hover:ring-indigo-200"} ${antesIngreso ? "" : alerta ? "bg-orange-400 text-white" : alertaD ? "bg-violet-500 text-white" : x === "T" ? "bg-emerald-500 text-white" : x === "L" ? "bg-slate-200 text-slate-500" : "border border-dashed border-slate-300 text-slate-300"}`}>
+                                  {antesIngreso ? "" : alerta ? "!" : alertaD ? "D" : x === "-" ? "·" : x}
                                 </button>
                               </td>
                             );
@@ -4765,7 +4867,11 @@ function AsistenciaApp() {
       const r = ROLES_ANTIGUOS[normTexto(c.rol)];
       const lineaFinal = l || c.linea;
       const aTunel = lineaFinal === "Túnel Cámara" && c.area !== "Túnel Cámara" && !ROLES_JEFATURA.includes(c.rol);
-      return (l || r || aTunel) ? { ...c, ...(l ? { linea: l } : {}), ...(r ? { rol: r } : {}), ...(aTunel ? { area: "Túnel Cámara" } : {}) } : c;
+      // Fecha de ingreso: se acepta la columna "fechaIngreso" (la que crea la app) o "fecha_ingreso" / "Fecha de ingreso" escritas a mano en la hoja.
+      const fiCruda = c.fechaIngreso ?? c.fecha_ingreso ?? c["Fecha de ingreso"] ?? c["fecha ingreso"] ?? c.fechaingreso ?? "";
+      const fi = normalizarFecha(fiCruda);
+      const cambiaFi = fi !== (c.fechaIngreso || "");
+      return (l || r || aTunel || cambiaFi) ? { ...c, ...(l ? { linea: l } : {}), ...(r ? { rol: r } : {}), ...(aTunel ? { area: "Túnel Cámara" } : {}), ...(cambiaFi ? { fechaIngreso: fi } : {}) } : c;
     }),
     [colaboradoresCrudo]
   );
