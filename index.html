@@ -3668,7 +3668,8 @@ function simularGrupo({ personas, dias, desde, extra = 0, maxDom = MAX_DOMINGOS_
         .sort((a, b) => (plan.ids.has(b.id) - plan.ids.has(a.id)) || a.dom - b.dom || b.run - a.run || h(a) - h(b));
       trabajan = new Set(eleg.slice(0, Math.min(eleg.length, plan.n)).map(p => p.id));
     } else {
-      const base = P.filter(p => activo(p) && p.run < MAX_DIAS_SEGUIDOS && plan.descansoEn.get(p.id) !== i);
+      // Si ese día no se necesita a nadie del cargo (sus líneas están paradas), todos descansan.
+      const base = (!sinDemanda && Dde(d) === 0) ? [] : P.filter(p => activo(p) && p.run < MAX_DIAS_SEGUIDOS && plan.descansoEn.get(p.id) !== i);
       // Descanso compensatorio por feriado trabajado (art. 38 inc. 3): un día libre extra dentro de los 7 días
       // siguientes. Se reparte parejo y se aprovechan los días donde sobra gente.
       const conDeuda = base.filter(p => p.deuda.length > 0).sort((a, b) => a.deuda[0] - b.deuda[0] || h(a) - h(b));
@@ -3803,7 +3804,9 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
   const corridaAntes = (id, iso, borr) => { let n = 0; for (let k = 1; k <= MAX_DIAS_SEGUIDOS + 1; k++) { if (letra(id, sumarDiasISO(iso, -k), borr) === "T") n++; else break; } return n; };
 
   const grupoDe = (c) => `${seccionDePersona(c)}|${c.rol || "—"}`;
-  const demandaGrupo = (k, iso) => { const [sec, rol] = k.split("|"); return demandaSeccionRol(sec, rol, turnoSel, iso, esParada); };
+  // Si ese día están paradas todas las líneas, la planta está cerrada: tampoco se necesitan jefaturas.
+  const demandaCon = (sec, rol, iso, parFn) => (sec === "Jefaturas" && LINEAS_PARABLES.every(l => parFn(l, iso))) ? 0 : demandaSeccionRol(sec, rol, turnoSel, iso, parFn);
+  const demandaGrupo = (k, iso) => { const [sec, rol] = k.split("|"); return demandaCon(sec, rol, iso, esParada); };
   // Grupos sección|cargo: los de la gente del turno + los cargos requeridos de cada sección.
   const grupos = useMemo(() => {
     const m = new Map();
@@ -3874,7 +3877,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
         && !diasMes.some(x => x.iso > d.iso && x.iso < desdeEf && letra(c.id, x.iso) === "L")).map(d => iDesde + Math.max(0, 7 - Math.round((fechaDeISO(desdeEf) - fechaDeISO(d.iso)) / 86400000))),
     })),
     maxDom,
-    dias: diasMes.map(d => { const [sec, rol] = k.split("|"); return { iso: d.iso, dom: d.esp, fer: !!d.feriado, D: demandaSeccionRol(sec, rol, turnoSel, d.iso, parFn) }; }),
+    dias: diasMes.map(d => { const [sec, rol] = k.split("|"); return { iso: d.iso, dom: d.esp, fer: !!d.feriado, D: demandaCon(sec, rol, d.iso, parFn) }; }),
     desde: iDesde,
   });
   const vacantes = useMemo(() => {
