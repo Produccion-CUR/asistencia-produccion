@@ -1232,7 +1232,7 @@ function PantallaAsistencia({
     const set = new Set();
     const lunes = lunesDe(fechaSel);
     const idx = (fechaDeISO(fechaSel).getDay() + 6) % 7;
-    (programacion || []).forEach(r => { if (r.turno === turnoSel && r.semana === lunes && String(r.dias || "")[idx] === "L") set.add(String(r.colabId)); });
+    (programacion || []).forEach(r => { if (r.semana === lunes && String(r.dias || "")[idx] === "L") set.add(String(r.colabId)); });
     return set;
   }, [programacion, turnoSel, fechaSel]);
   const alertasLibreDia = visibles.filter(c => libresHoy.has(String(c.id)) && estadoLocal[c.id]?.estado === "A");
@@ -1241,7 +1241,7 @@ function PantallaAsistencia({
     const set = new Set();
     const lunes = lunesDe(fechaSel);
     const idx = (fechaDeISO(fechaSel).getDay() + 6) % 7;
-    (programacion || []).forEach(r => { if (r.turno === turnoSel && r.semana === lunes && String(r.dias || "")[idx] === "T") set.add(String(r.colabId)); });
+    (programacion || []).forEach(r => { if (r.semana === lunes && String(r.dias || "")[idx] === "T") set.add(String(r.colabId)); });
     return set;
   }, [programacion, turnoSel, fechaSel]);
   const libreNoProgramado = visibles.filter(c => trabajaHoy.has(String(c.id)) && estadoLocal[c.id]?.estado === "D");
@@ -3607,8 +3607,8 @@ const ORDEN_SECCIONES = ["Jefaturas", ...SECCIONES_TURNO.map(g => g.nombre), "Ot
 // extra: cantidad de "vacantes" (personas nuevas) que se suman para el cálculo de cuántas faltan.
 // ---------------------------------------------------------------------------
 function simularGrupo({ personas, dias, desde, extra = 0, maxDom = MAX_DOMINGOS_MES, sumarDomingo = true }) {
-  const P = personas.map(p => ({ id: String(p.id), run: p.run || 0, dom: p.dom || 0, trab: 0, deuda: [...(p.deuda || [])], ini: p.ini || 0, fijo: p.fijo || {} }));
-  for (let k = 0; k < extra; k++) P.push({ id: `vacante-${k}`, run: 0, dom: 0, trab: 0, deuda: [], ini: 0, fijo: {} });
+  const P = personas.map(p => ({ id: String(p.id), run: p.run || 0, dom: p.dom || 0, trab: 0, deuda: [...(p.deuda || [])], ini: p.ini || 0, fin: p.fin ?? Infinity, fijo: p.fijo || {} }));
+  for (let k = 0; k < extra; k++) P.push({ id: `vacante-${k}`, run: 0, dom: 0, trab: 0, deuda: [], ini: 0, fin: Infinity, fijo: {} });
   const N = P.length;
   const asig = {}; P.forEach(p => { asig[p.id] = {}; });
   const trab = new Array(dias.length).fill(0), falta = new Array(dias.length).fill(0);
@@ -3631,7 +3631,7 @@ function simularGrupo({ personas, dias, desde, extra = 0, maxDom = MAX_DOMINGOS_
   for (let i = desde; i < dias.length; i++) {
     const d = dias[i];
     // Quien todavía no ingresa (fecha de ingreso posterior) no cuenta ese día.
-    const activo = (p) => p.ini <= i;
+    const activo = (p) => p.ini <= i && i < p.fin;
     const hs = new Map(P.map(p => [p.id, hashTexto(`${p.id}|${d.iso}`)]));
     const h = (p) => hs.get(p.id);
     if (!plan || plan.j < i) {
@@ -3640,7 +3640,7 @@ function simularGrupo({ personas, dias, desde, extra = 0, maxDom = MAX_DOMINGOS_
         const n = objetivoDom(j), k = j - i; // k = días de semana que quedan antes del domingo
         // Puede trabajar el domingo sin descanso extra quien, trabajando seguido, igual descansa antes del domingo.
         const sinExtra = (p) => (MAX_DIAS_SEGUIDOS - p.run) <= k - 1;
-        const cand = P.filter(p => p.dom < maxDom && p.ini <= j).sort((a, b) =>
+        const cand = P.filter(p => p.dom < maxDom && p.ini <= j && j < p.fin).sort((a, b) =>
           a.dom - b.dom || (sinExtra(b) - sinExtra(a)) || a.trab - b.trab || hashTexto(`${a.id}|${dias[j].iso}`) - hashTexto(`${b.id}|${dias[j].iso}`));
         const ids = new Set(cand.slice(0, n).map(p => p.id));
         // Descansos que ya van a ocurrir en la semana (al cumplir 6 seguidos), para repartir los extra.
@@ -3692,7 +3692,7 @@ function simularGrupo({ personas, dias, desde, extra = 0, maxDom = MAX_DOMINGOS_
       trabajan = new Set(base.filter(p => !compHoy.has(p.id)).map(p => p.id));
     }
     // Días con asistencia ya marcada (trabajó / no vino / día libre) se respetan tal cual.
-    P.forEach(p => { const f = p.fijo[i]; if (f === "T") trabajan.add(p.id); else if (f === "L") trabajan.delete(p.id); });
+    P.forEach(p => { if (!activo(p)) return; const f = p.fijo[i]; if (f === "T") trabajan.add(p.id); else if (f === "L") trabajan.delete(p.id); });
     P.forEach(p => {
       if (!activo(p)) { asig[p.id][i] = "-"; return; }
       if (trabajan.has(p.id)) { p.run++; p.trab++; if (d.dom) p.dom++; if (d.fer && !d.dom) p.deuda.push(i + 7); asig[p.id][i] = "T"; }
@@ -3855,7 +3855,12 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
 
   const progPorSemanaPersona = useMemo(() => { const m = new Map(); programacion.forEach(r => m.set(`${r.semana}|${r.colabId}`, String(r.dias || ""))); return m; }, [programacion]);
   // Letra (T/L/-) de una persona en cualquier fecha: del borrador si la semana es del mes, si no de lo guardado.
+  // Personas que tenían turnos guardados en este turno pero ahora están en otro: lo que ya pasó se queda aquí;
+  // desde hoy pertenecen a su turno nuevo (su programación los sigue allá, con sus días seguidos y domingos).
+  const movidos = useMemo(() => new Map(personasMes.filter(c => c.turnoActual !== turnoSel).map(c => [String(c.id), { desde: today(), a: c.turnoActual }])), [personasMes, turnoSel]);
+  const fueraDeTurno = (id, iso) => { const m = movidos.get(String(id)); return !!m && iso >= m.desde; };
   const letra = (id, iso, borr = borradorMes) => {
+    if (borr === borradorMes && fueraDeTurno(id, iso)) return "-";
     const lun = lunesDe(iso), idx = (fechaDeISO(iso).getDay() + 6) % 7;
     const t = borr[`${lun}|${id}`] ?? progPorSemanaPersona.get(`${lun}|${id}`) ?? "";
     const x = t[idx];
@@ -3892,7 +3897,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
         for (let k = 1; k <= 7; k++) { const y = letra(c.id, sumarDiasISO(d.iso, k)); if (y !== "-") conocidos++; if (y === "L") libres++; }
         if (conocidos === 7 && libres < 2) sinCompensar++;
       }
-      if (x === "-" && d.iso >= desdeEf && (!c.fechaIngreso || d.iso >= c.fechaIngreso)) sinAsignar++;
+      if (x === "-" && d.iso >= desdeEf && (!c.fechaIngreso || d.iso >= c.fechaIngreso) && !fueraDeTurno(c.id, d.iso)) sinAsignar++;
     });
     const exceSeguidos = maxSeguidos > MAX_DIAS_SEGUIDOS, excede = domingos > maxDom;
     return { c, maxSeguidos, finRun, domingos, trabajados, sinAsignar, feriadosTrab, sinCompensar, exceSeguidos, excede, cumple: !exceSeguidos && !excede };
@@ -3932,6 +3937,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
       id: c.id,
       fijo: Object.fromEntries(diasMes.map((d, i) => [i, realMes.get(`${String(c.id)}|${d.iso}`)]).filter(([i, x]) => x && i >= iDesde)),
       ini: c.fechaIngreso && c.fechaIngreso > diasMes[0].iso ? Math.max(0, diasMes.findIndex(d => d.iso >= c.fechaIngreso)) : 0,
+      fin: movidos.has(String(c.id)) ? (() => { const k = diasMes.findIndex(d => d.iso >= movidos.get(String(c.id)).desde); return k < 0 ? diasMes.length : k; })() : diasMes.length,
       run: corridaAntes(c.id, desdeEf, borradorMes),
       dom: diasMes.filter(d => d.esp && d.iso < desdeEf && letra(c.id, d.iso) === "T").length,
       // feriados trabajados antes de la fecha de inicio que todavía no tienen su descanso compensatorio
@@ -4046,7 +4052,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
     grupos.forEach((miembros, k) => {
       if (!miembros.length) return;
       const res = simularGrupo(argsGrupo(k, miembros));
-      miembros.forEach(c => diasMes.forEach((d, i) => { if (i >= iDesde) ponerLetra(nuevo, c.id, d.iso, res.asig[String(c.id)][i]); }));
+      miembros.forEach(c => diasMes.forEach((d, i) => { if (i >= iDesde && !fueraDeTurno(c.id, d.iso)) ponerLetra(nuevo, c.id, d.iso, res.asig[String(c.id)][i]); }));
     });
     setBorradorMes(nuevo);
     setSinGuardarMes(true);
@@ -4083,7 +4089,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
     if (sinAsignarMes.length > 0) { onToast(`Hay ${sinAsignarMes.length} persona(s) con días sin asignar. Presiona “Generar mes”.`, "error"); return; }
     if (incumplenMes.length > 0) { onToast(`No se puede guardar: ${incumplenMes.length} persona(s) no cumplen las reglas (marcadas en rojo).`, "error"); return; }
     const items = [];
-    semanasMes.forEach(sem => personasMes.forEach(c => { const dias = borradorMes[`${sem}|${c.id}`]; if (dias && dias !== "-------") items.push({ id: `${sem}|${c.id}`, semana: sem, colabId: c.id, turno: turnoSel, dias }); }));
+    semanasMes.forEach(sem => personasMes.forEach(c => { const dias = borradorMes[`${sem}|${c.id}`]; if (movidos.has(String(c.id)) && sumarDiasISO(sem, 6) >= movidos.get(String(c.id)).desde) return; if (dias && dias !== "-------") items.push({ id: `${sem}|${c.id}`, semana: sem, colabId: c.id, turno: turnoSel, dias }); }));
     const ids = new Set(items.map(i => i.id));
     const completo = [...programacion.filter(r => !ids.has(String(r.id))), ...items];
     setGuardando(true);
@@ -4499,16 +4505,17 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
                           <td className={`sticky left-0 z-10 border-r border-b border-slate-100 px-3 py-1 ${f.cumple ? "bg-white" : "bg-red-50"}`}>
                             <p className={`text-xs font-medium truncate max-w-[210px] ${f.cumple ? "text-slate-900" : "text-red-700"}`}>{nombreCompleto(c)}</p>
                             {c.fechaIngreso && c.fechaIngreso.slice(0, 7) === mesSel && <p className="text-[10px] text-sky-600">Ingresa el {fmt(c.fechaIngreso)}</p>}
+                            {movidos.has(String(c.id)) && <p className="text-[10px] text-violet-600">Pasó a {movidos.get(String(c.id)).a} desde el {fmt(movidos.get(String(c.id)).desde)}</p>}
                           </td>
                           {diasMes.map(d => {
                             const x = letra(c.id, d.iso);
                             const alerta = x === "L" && regMesA.has(`${String(c.id)}|${d.iso}`);
                             const alertaD = x === "T" && regMesD.has(`${String(c.id)}|${d.iso}`);
-                            const antesIngreso = c.fechaIngreso && d.iso < c.fechaIngreso;
+                            const antesIngreso = (c.fechaIngreso && d.iso < c.fechaIngreso) || fueraDeTurno(c.id, d.iso);
                             return (
                               <td key={d.iso} className={celdaBase(d)}>
                                 <button onClick={() => !antesIngreso && alternarCelda(c.id, d.iso)} disabled={antesIngreso}
-                                  title={antesIngreso ? `Ingresa el ${fmt(c.fechaIngreso)}` : alerta ? `Asistió en su día libre (${fmt(d.iso)})` : alertaD ? `Marcado día libre en asistencia, pero tenía turno (${fmt(d.iso)})` : `${nombreCompleto(c)} · ${fmt(d.iso)}`}
+                                  title={antesIngreso ? (fueraDeTurno(c.id, d.iso) ? `Desde el ${fmt(movidos.get(String(c.id)).desde)} está en ${movidos.get(String(c.id)).a}` : `Ingresa el ${fmt(c.fechaIngreso)}`) : alerta ? `Asistió en su día libre (${fmt(d.iso)})` : alertaD ? `Marcado día libre en asistencia, pero tenía turno (${fmt(d.iso)})` : `${nombreCompleto(c)} · ${fmt(d.iso)}`}
                                   className={`w-full h-6 rounded text-[10px] font-semibold ${antesIngreso ? "bg-slate-50 text-slate-300 cursor-not-allowed" : "hover:ring-2 hover:ring-indigo-200"} ${antesIngreso ? "" : alerta ? "bg-orange-400 text-white" : alertaD ? "bg-violet-500 text-white" : x === "T" ? "bg-emerald-500 text-white" : x === "L" ? "bg-slate-200 text-slate-500" : "border border-dashed border-slate-300 text-slate-300"}`}>
                                   {antesIngreso ? "" : alerta ? "!" : alertaD ? "D" : x === "-" ? "·" : x}
                                 </button>
