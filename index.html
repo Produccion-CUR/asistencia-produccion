@@ -3607,8 +3607,8 @@ const ORDEN_SECCIONES = ["Jefaturas", ...SECCIONES_TURNO.map(g => g.nombre), "Ot
 // extra: cantidad de "vacantes" (personas nuevas) que se suman para el cálculo de cuántas faltan.
 // ---------------------------------------------------------------------------
 function simularGrupo({ personas, dias, desde, extra = 0, maxDom = MAX_DOMINGOS_MES, sumarDomingo = true }) {
-  const P = personas.map(p => ({ id: String(p.id), run: p.run || 0, dom: p.dom || 0, trab: 0, deuda: [...(p.deuda || [])], ini: p.ini || 0 }));
-  for (let k = 0; k < extra; k++) P.push({ id: `vacante-${k}`, run: 0, dom: 0, trab: 0, deuda: [], ini: 0 });
+  const P = personas.map(p => ({ id: String(p.id), run: p.run || 0, dom: p.dom || 0, trab: 0, deuda: [...(p.deuda || [])], ini: p.ini || 0, fijo: p.fijo || {} }));
+  for (let k = 0; k < extra; k++) P.push({ id: `vacante-${k}`, run: 0, dom: 0, trab: 0, deuda: [], ini: 0, fijo: {} });
   const N = P.length;
   const asig = {}; P.forEach(p => { asig[p.id] = {}; });
   const trab = new Array(dias.length).fill(0), falta = new Array(dias.length).fill(0);
@@ -3691,6 +3691,8 @@ function simularGrupo({ personas, dias, desde, extra = 0, maxDom = MAX_DOMINGOS_
       compHoy.forEach(id => { const p = P.find(x => x.id === id); p.deuda.shift(); });
       trabajan = new Set(base.filter(p => !compHoy.has(p.id)).map(p => p.id));
     }
+    // Días con asistencia ya marcada (trabajó / no vino / día libre) se respetan tal cual.
+    P.forEach(p => { const f = p.fijo[i]; if (f === "T") trabajan.add(p.id); else if (f === "L") trabajan.delete(p.id); });
     P.forEach(p => {
       if (!activo(p)) { asig[p.id][i] = "-"; return; }
       if (trabajan.has(p.id)) { p.run++; p.trab++; if (d.dom) p.dom++; if (d.fer && !d.dom) p.deuda.push(i + 7); asig[p.id][i] = "T"; }
@@ -3777,7 +3779,12 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
     return g;
   }, [diasMes]);
   const maxDom = maxDomingosMes(diasMes.filter(d => d.idx === 6).length);
-  const desdeEf = (desdeMes && desdeMes.slice(0, 7) === mesSel) ? desdeMes : (today().slice(0, 7) === mesSel ? today() : `${mesSel}-01`);
+  // Lo que ya pasó no se modifica: la fecha de inicio nunca es anterior a hoy.
+  const hoyISO = today();
+  const ultimoISO = `${mesSel}-${String(ultimoDiaMes).padStart(2, "0")}`;
+  const mesPasado = ultimoISO < hoyISO;
+  const desdeMin = hoyISO > `${mesSel}-01` ? hoyISO : `${mesSel}-01`;
+  const desdeEf = mesPasado ? ultimoISO : ((desdeMes && desdeMes.slice(0, 7) === mesSel && desdeMes >= desdeMin) ? desdeMes : desdeMin);
   const iDesde = Math.max(0, diasMes.findIndex(d => d.iso >= desdeEf));
 
   // ----- Personas del turno -----
@@ -3801,10 +3808,24 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
     const hoy = today();
     (registros || []).forEach(r => {
       const f = String(r.fecha).slice(0, 10);
-      if (f.slice(0, 7) === mesSel && f <= hoy && r.estado && r.estado !== "A") m.set(`${String(r.colabId)}|${f}`, r.estado);
+      if (f.slice(0, 7) !== mesSel || !r.estado || r.estado === "A") return;
+      // Falta, licencia y vacaciones cuentan cuando ya pasaron; "Día libre" cuenta siempre (también si se marca por adelantado).
+      if (f <= hoy || r.estado === "D") m.set(`${String(r.colabId)}|${f}`, r.estado);
     });
     return m;
   }, [registros, mesSel]);
+  // Asistencia real ya marcada: días que el generador no puede cambiar (A = trabajó; F/L/V/D = no vino o libre).
+  const realMes = useMemo(() => {
+    const m = new Map();
+    const hoy = today();
+    (registros || []).forEach(r => {
+      const f = String(r.fecha).slice(0, 10);
+      if (f.slice(0, 7) !== mesSel || !r.estado) return;
+      if (r.estado === "A" && f <= hoy) m.set(`${String(r.colabId)}|${f}`, "T");
+    });
+    ausenciasMes.forEach((_, k) => m.set(k, "L"));
+    return m;
+  }, [registros, mesSel, ausenciasMes]);
   const aplicarAusencias = (borr) => {
     const n = { ...borr }, cambios = [];
     ausenciasMes.forEach((estado, clave) => {
@@ -3909,6 +3930,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
   const argsGrupo = (k, miembros, parFn = esParada) => ({
     personas: miembros.map(c => ({
       id: c.id,
+      fijo: Object.fromEntries(diasMes.map((d, i) => [i, realMes.get(`${String(c.id)}|${d.iso}`)]).filter(([i, x]) => x && i >= iDesde)),
       ini: c.fechaIngreso && c.fechaIngreso > diasMes[0].iso ? Math.max(0, diasMes.findIndex(d => d.iso >= c.fechaIngreso)) : 0,
       run: corridaAntes(c.id, desdeEf, borradorMes),
       dom: diasMes.filter(d => d.esp && d.iso < desdeEf && letra(c.id, d.iso) === "T").length,
@@ -3924,7 +3946,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
     const m = {};
     grupos.forEach((miembros, k) => { m[k] = vacantesGrupo(argsGrupo(k, miembros)); });
     return m;
-  }, [grupos, diasMes, iDesde, paradasDraft, paradasGuardadas, turnoSel, programacion, maxDom]);
+  }, [grupos, diasMes, iDesde, paradasDraft, paradasGuardadas, turnoSel, programacion, maxDom, realMes]);
   const vacantesArea = (a) => analisis.porArea[a].grupos.reduce((s, g) => s + (vacantes[g.k] || 0), 0);
   const vacantesTotal = Object.values(vacantes).reduce((s, x) => s + x, 0);
   // Consejo: qué líneas conviene parar los domingos (desde la fecha de inicio) para necesitar menos personas.
@@ -4214,10 +4236,10 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
       <div className="flex flex-wrap items-center gap-2">
         <label className="flex items-center gap-1.5 text-xs text-slate-600" title="Los días anteriores a esta fecha no se modifican">
           Generar desde
-          <input type="date" value={desdeEf} min={`${mesSel}-01`} max={`${mesSel}-${String(ultimoDiaMes).padStart(2, "0")}`}
+          <input type="date" value={desdeEf} min={desdeMin} max={ultimoISO} disabled={mesPasado}
             onChange={e => e.target.value && setDesdeMes(e.target.value)} className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs" />
         </label>
-        <button onClick={generarMes} disabled={personasMes.length === 0}
+        <button onClick={generarMes} disabled={personasMes.length === 0 || mesPasado} title={mesPasado ? "Este mes ya pasó: no se puede volver a generar" : "Solo cambia desde la fecha de inicio en adelante; lo que ya pasó no se modifica"}
           className="rounded-xl bg-indigo-600 disabled:opacity-50 text-white px-3.5 py-2 text-xs font-medium hover:bg-indigo-700 flex items-center gap-1.5">
           <CalendarDays size={14} /> Generar mes desde {fmt(desdeEf)}
         </button>
