@@ -3859,7 +3859,15 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
   // desde hoy pertenecen a su turno nuevo (su programación los sigue allá, con sus días seguidos y domingos).
   const movidos = useMemo(() => new Map(personasMes.filter(c => c.turnoActual !== turnoSel).map(c => [String(c.id), { desde: today(), a: c.turnoActual }])), [personasMes, turnoSel]);
   const fueraDeTurno = (id, iso) => { const m = movidos.get(String(id)); return !!m && iso >= m.desde; };
+  // Letra con lo que realmente pasó: si la asistencia dice "Asistió", ese día cuenta como trabajado (T)
+  // aunque estuviera programado libre. Así los domingos y los días seguidos se cuentan con la realidad.
   const letra = (id, iso, borr = borradorMes) => {
+    if (borr === borradorMes && fueraDeTurno(id, iso)) return "-";
+    if (realMes.get(`${String(id)}|${iso}`) === "T") return "T";
+    return letraProg(id, iso, borr);
+  };
+  // Letra programada (sin mirar la asistencia).
+  const letraProg = (id, iso, borr = borradorMes) => {
     if (borr === borradorMes && fueraDeTurno(id, iso)) return "-";
     const lun = lunesDe(iso), idx = (fechaDeISO(iso).getDay() + 6) % 7;
     const t = borr[`${lun}|${id}`] ?? progPorSemanaPersona.get(`${lun}|${id}`) ?? "";
@@ -3899,9 +3907,15 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
       }
       if (x === "-" && d.iso >= desdeEf && (!c.fechaIngreso || d.iso >= c.fechaIngreso) && !fueraDeTurno(c.id, d.iso)) sinAsignar++;
     });
+    // Las columnas muestran lo real (asistencia incluida). Para guardar se revisa lo programado: si alguien vino
+    // en su día libre, eso ya pasó y no debe impedir guardar el mes.
+    let runP = 0, maxP = 0, domP = 0;
+    { let r = 0; for (let k = 1; k <= MAX_DIAS_SEGUIDOS + 1; k++) { if (letraProg(c.id, sumarDiasISO(diasMes[0].iso, -k)) === "T") r++; else break; } runP = r; maxP = r; }
+    diasMes.forEach(d => { const x = letraProg(c.id, d.iso); runP = x === "T" ? runP + 1 : 0; if (runP > maxP) maxP = runP; if (x === "T" && d.esp) domP++; });
     const exceSeguidos = maxSeguidos > MAX_DIAS_SEGUIDOS, excede = domingos > maxDom;
-    return { c, maxSeguidos, finRun, domingos, trabajados, sinAsignar, feriadosTrab, sinCompensar, exceSeguidos, excede, cumple: !exceSeguidos && !excede };
-  }), [personasMes, borradorMes, diasMes, desdeEf, progPorSemanaPersona, maxDom]);
+    const exceSeguidosProg = maxP > MAX_DIAS_SEGUIDOS, excedeProg = domP > maxDom;
+    return { c, maxSeguidos, finRun, domingos, trabajados, sinAsignar, feriadosTrab, sinCompensar, exceSeguidos, excede, exceSeguidosProg, excedeProg, maxP, domP, cumple: !exceSeguidosProg && !excedeProg };
+  }), [personasMes, borradorMes, diasMes, desdeEf, progPorSemanaPersona, maxDom, realMes]);
   const filaDe = useMemo(() => new Map(filasMes.map(f => [String(f.c.id), f])), [filasMes]);
   const incumplenMes = filasMes.filter(f => !f.cumple);
   const sinAsignarMes = filasMes.filter(f => f.sinAsignar > 0);
@@ -3929,7 +3943,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
       porArea[a] = { grupos: gs, necesito, tengo, faltan, evaluados: evaluados.length, cumple, critico, personas: gs.reduce((s, g) => s + g.miembros.length, 0) };
     });
     return { porGrupo, porArea };
-  }, [grupos, borradorMes, diasMes, diaActivo, paradasDraft, paradasGuardadas, turnoSel, progPorSemanaPersona]);
+  }, [grupos, borradorMes, diasMes, diaActivo, paradasDraft, paradasGuardadas, turnoSel, progPorSemanaPersona, realMes]);
 
   // ----- Vacantes: cuántas personas faltan para cumplir todos los días desde la fecha de inicio -----
   const argsGrupo = (k, miembros, parFn = esParada) => ({
@@ -4031,7 +4045,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
   }, [personasMes, diasMes, regMesD, borradorMes]);
   const alertasLibre = useMemo(() => {
     const lista = [];
-    personasMes.forEach(c => diasMes.forEach(d => { if (letra(c.id, d.iso) === "L" && regMesA.has(`${String(c.id)}|${d.iso}`)) lista.push({ c, d }); }));
+    personasMes.forEach(c => diasMes.forEach(d => { if (letraProg(c.id, d.iso) === "L" && regMesA.has(`${String(c.id)}|${d.iso}`)) lista.push({ c, d }); }));
     return lista.sort((a, b) => b.d.iso.localeCompare(a.d.iso));
   }, [personasMes, diasMes, regMesA, borradorMes]);
 
@@ -4059,7 +4073,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
     onToast(`Turnos generados desde el ${desdeEf.slice(8)}/${desdeEf.slice(5, 7)}. Revisa y presiona “Guardar mes”.`);
   }
   function alternarCelda(id, iso) {
-    setBorradorMes(prev => { const n = { ...prev }; ponerLetra(n, id, iso, letra(id, iso, prev) === "T" ? "L" : "T"); return n; });
+    setBorradorMes(prev => { const n = { ...prev }; ponerLetra(n, id, iso, letraProg(id, iso, prev) === "T" ? "L" : "T"); return n; });
     setSinGuardarMes(true);
   }
   function alternarParada(iso, linea) {
@@ -4264,7 +4278,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
       {incumplenMes.length > 0 ? (
         <div className="rounded-xl bg-red-50 border border-red-200 px-4 py-2.5 text-xs text-red-700 flex items-start gap-2">
           <AlertTriangle size={14} className="shrink-0 mt-0.5" />
-          <span>{incumplenMes.length} persona(s) no cumplen las reglas: {incumplenMes.slice(0, 5).map(f => `${nombreCompleto(f.c)} (${[f.exceSeguidos ? `${f.maxSeguidos} días seguidos hasta el ${fmt(f.finRun)}` : "", f.excede ? `${f.domingos} domingos` : ""].filter(Boolean).join(" y ")})`).join(", ")}{incumplenMes.length > 5 ? "…" : ""}. No se puede guardar hasta corregirlo.</span>
+          <span>{incumplenMes.length} persona(s) no cumplen las reglas: {incumplenMes.slice(0, 5).map(f => `${nombreCompleto(f.c)} (${[f.exceSeguidosProg ? `${f.maxP} días seguidos programados` : "", f.excedeProg ? `${f.domP} domingos programados` : ""].filter(Boolean).join(" y ")})`).join(", ")}{incumplenMes.length > 5 ? "…" : ""}. No se puede guardar hasta corregirlo.</span>
         </div>
       ) : sinAsignarMes.length > 0 ? (
         <div className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-2.5 text-xs text-amber-800">
@@ -4508,7 +4522,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
                             {movidos.has(String(c.id)) && <p className="text-[10px] text-violet-600">Pasó a {movidos.get(String(c.id)).a} desde el {fmt(movidos.get(String(c.id)).desde)}</p>}
                           </td>
                           {diasMes.map(d => {
-                            const x = letra(c.id, d.iso);
+                            const x = letraProg(c.id, d.iso);
                             const alerta = x === "L" && regMesA.has(`${String(c.id)}|${d.iso}`);
                             const alertaD = x === "T" && regMesD.has(`${String(c.id)}|${d.iso}`);
                             const antesIngreso = (c.fechaIngreso && d.iso < c.fechaIngreso) || fueraDeTurno(c.id, d.iso);
@@ -4522,7 +4536,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
                               </td>
                             );
                           })}
-                          <td className={`border-b border-l border-slate-100 text-center text-xs font-semibold ${f.excede ? "text-red-600" : "text-slate-600"}`}>{f.domingos}</td>
+                          <td className={`border-b border-l border-slate-100 text-center text-xs font-semibold ${f.excede ? "text-red-600" : "text-slate-600"}`} title={`Domingos trabajados (incluye días marcados "Asistió" en la asistencia). Programados: ${f.domP}`}>{f.domingos}</td>
                           <td className={`border-b border-slate-100 text-center text-xs font-semibold ${f.sinCompensar ? "text-amber-600" : "text-slate-500"}`} title={f.sinCompensar ? "Falta el libre compensatorio en los 7 días siguientes al feriado" : ""}>{f.feriadosTrab || "·"}{f.sinCompensar ? " !" : ""}</td>
                           <td className={`border-b border-slate-100 text-center text-xs font-semibold ${f.exceSeguidos ? "text-red-600" : "text-slate-600"}`}>{f.maxSeguidos}</td>
                         </tr>
