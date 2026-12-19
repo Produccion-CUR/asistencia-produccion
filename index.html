@@ -3907,14 +3907,22 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
       }
       if (x === "-" && d.iso >= desdeEf && (!c.fechaIngreso || d.iso >= c.fechaIngreso) && !fueraDeTurno(c.id, d.iso)) sinAsignar++;
     });
-    // Las columnas muestran lo real (asistencia incluida). Para guardar se revisa lo programado: si alguien vino
-    // en su día libre, eso ya pasó y no debe impedir guardar el mes.
-    let runP = 0, maxP = 0, domP = 0;
-    { let r = 0; for (let k = 1; k <= MAX_DIAS_SEGUIDOS + 1; k++) { if (letraProg(c.id, sumarDiasISO(diasMes[0].iso, -k)) === "T") r++; else break; } runP = r; maxP = r; }
-    diasMes.forEach(d => { const x = letraProg(c.id, d.iso); runP = x === "T" ? runP + 1 : 0; if (runP > maxP) maxP = runP; if (x === "T" && d.esp) domP++; });
+    // Todo se cuenta con lo real (la asistencia manda). Un incumplimiento solo bloquea "Guardar mes" si lo causa un
+    // día que todavía se puede cambiar (desde hoy y sin asistencia marcada); si viene de días que ya pasaron
+    // (por ejemplo, vino en su día libre), se marca igual en rojo pero no bloquea.
+    const modificable = (iso) => iso >= hoyISO && !realMes.has(`${String(c.id)}|${iso}`);
+    let r2 = corridaAntes(c.id, diasMes[0].iso, borradorMes), bloqSeg = "", domFijos = 0, domMod = 0, domP = 0;
+    diasMes.forEach(d => {
+      const x = letra(c.id, d.iso);
+      r2 = x === "T" ? r2 + 1 : 0;
+      if (r2 > MAX_DIAS_SEGUIDOS && x === "T" && modificable(d.iso) && !bloqSeg) bloqSeg = d.iso;
+      if (x === "T" && d.esp) { if (modificable(d.iso)) domMod++; else domFijos++; }
+      if (letraProg(c.id, d.iso) === "T" && d.esp) domP++;
+    });
+    const bloqDom = domMod > 0 && domFijos + domMod > maxDom;
     const exceSeguidos = maxSeguidos > MAX_DIAS_SEGUIDOS, excede = domingos > maxDom;
-    const exceSeguidosProg = maxP > MAX_DIAS_SEGUIDOS, excedeProg = domP > maxDom;
-    return { c, maxSeguidos, finRun, domingos, trabajados, sinAsignar, feriadosTrab, sinCompensar, exceSeguidos, excede, exceSeguidosProg, excedeProg, maxP, domP, cumple: !exceSeguidosProg && !excedeProg };
+    return { c, maxSeguidos, finRun, domingos, trabajados, sinAsignar, feriadosTrab, sinCompensar, exceSeguidos, excede, bloqSeg, bloqDom, domP,
+      soloReal: (exceSeguidos || excede) && !bloqSeg && !bloqDom, cumple: !bloqSeg && !bloqDom };
   }), [personasMes, borradorMes, diasMes, desdeEf, progPorSemanaPersona, maxDom, realMes]);
   const filaDe = useMemo(() => new Map(filasMes.map(f => [String(f.c.id), f])), [filasMes]);
   const incumplenMes = filasMes.filter(f => !f.cumple);
@@ -4278,13 +4286,24 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
       {incumplenMes.length > 0 ? (
         <div className="rounded-xl bg-red-50 border border-red-200 px-4 py-2.5 text-xs text-red-700 flex items-start gap-2">
           <AlertTriangle size={14} className="shrink-0 mt-0.5" />
-          <span>{incumplenMes.length} persona(s) no cumplen las reglas: {incumplenMes.slice(0, 5).map(f => `${nombreCompleto(f.c)} (${[f.exceSeguidosProg ? `${f.maxP} días seguidos programados` : "", f.excedeProg ? `${f.domP} domingos programados` : ""].filter(Boolean).join(" y ")})`).join(", ")}{incumplenMes.length > 5 ? "…" : ""}. No se puede guardar hasta corregirlo.</span>
+          <span>{incumplenMes.length} persona(s) no cumplen las reglas en días que todavía se pueden cambiar: {incumplenMes.slice(0, 5).map(f => `${nombreCompleto(f.c)} (${[f.bloqSeg ? `llega a 7 días seguidos el ${fmt(f.bloqSeg)}` : "", f.bloqDom ? `${f.domingos} domingos` : ""].filter(Boolean).join(" y ")})`).join(", ")}{incumplenMes.length > 5 ? "…" : ""}. Presiona “Generar mes” o corrígelo a mano; no se puede guardar hasta corregirlo.</span>
         </div>
       ) : sinAsignarMes.length > 0 ? (
         <div className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-2.5 text-xs text-amber-800">
           {sinAsignarMes.length} persona(s) tienen días sin turno desde el {fmt(desdeEf)}. Presiona “Generar mes desde {fmt(desdeEf)}”.
         </div>
       ) : null}
+
+      {filasMes.some(f => f.soloReal) && (
+        <div className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-2.5 text-xs text-rose-800 flex items-start gap-2">
+          <AlertTriangle size={14} className="shrink-0 mt-0.5" />
+          <span>
+            Según la asistencia real, {filasMes.filter(f => f.soloReal).length} persona(s) ya superaron las reglas (vinieron en días libres):{" "}
+            {filasMes.filter(f => f.soloReal).slice(0, 8).map(f => `${nombreCompleto(f.c)} (${[f.exceSeguidos ? `${f.maxSeguidos} días seguidos` : "", f.excede ? `${f.domingos} domingos` : ""].filter(Boolean).join(" y ")})`).join(", ")}
+            {filasMes.filter(f => f.soloReal).length > 8 ? "…" : ""}. Ya pasó, así que no impide guardar; el generador les da el descanso que corresponde desde hoy.
+          </span>
+        </div>
+      )}
 
       {ausenciasAplicadas.length > 0 && (
         <div className="rounded-xl bg-sky-50 border border-sky-200 px-4 py-3 text-xs text-sky-900">
@@ -4516,8 +4535,9 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
                       const f = filaDe.get(String(c.id));
                       return (
                         <tr key={c.id} className="hover:bg-slate-50/60">
-                          <td className={`sticky left-0 z-10 border-r border-b border-slate-100 px-3 py-1 ${f.cumple ? "bg-white" : "bg-red-50"}`}>
-                            <p className={`text-xs font-medium truncate max-w-[210px] ${f.cumple ? "text-slate-900" : "text-red-700"}`}>{nombreCompleto(c)}</p>
+                          <td className={`sticky left-0 z-10 border-r border-b border-slate-100 px-3 py-1 ${f.cumple && !f.soloReal ? "bg-white" : f.cumple ? "bg-rose-50" : "bg-red-50"}`}
+                            title={!f.cumple ? "No cumple en días que se pueden cambiar: no deja guardar" : f.soloReal ? "Superó las reglas por la asistencia real (ya pasó)" : undefined}>
+                            <p className={`text-xs font-medium truncate max-w-[210px] ${f.cumple && !f.soloReal ? "text-slate-900" : "text-red-700"}`}>{nombreCompleto(c)}</p>
                             {c.fechaIngreso && c.fechaIngreso.slice(0, 7) === mesSel && <p className="text-[10px] text-sky-600">Ingresa el {fmt(c.fechaIngreso)}</p>}
                             {movidos.has(String(c.id)) && <p className="text-[10px] text-violet-600">Pasó a {movidos.get(String(c.id)).a} desde el {fmt(movidos.get(String(c.id)).desde)}</p>}
                           </td>
