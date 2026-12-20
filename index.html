@@ -4109,7 +4109,6 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
   async function guardarMes() {
     if (personasMes.length === 0) return;
     if (sinAsignarMes.length > 0) { onToast(`Hay ${sinAsignarMes.length} persona(s) con días sin asignar. Presiona “Generar mes”.`, "error"); return; }
-    if (incumplenMes.length > 0) { onToast(`No se puede guardar: ${incumplenMes.length} persona(s) no cumplen las reglas (marcadas en rojo).`, "error"); return; }
     const items = [];
     semanasMes.forEach(sem => personasMes.forEach(c => { const dias = borradorMes[`${sem}|${c.id}`]; if (movidos.has(String(c.id)) && sumarDiasISO(sem, 6) >= movidos.get(String(c.id)).desde) return; if (dias && dias !== "-------") items.push({ id: `${sem}|${c.id}`, semana: sem, colabId: c.id, turno: turnoSel, dias }); }));
     const ids = new Set(items.map(i => i.id));
@@ -4128,7 +4127,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
     }
     setGuardando(false);
     if (ok) { setSinGuardarMes(false); setAusenciasAplicadas([]); }
-    onToast(ok ? `Turnos de ${mesSel} guardados` : "No se pudo guardar. Revisa que el script de Google esté actualizado (versión 6).", ok ? "ok" : "error");
+    onToast(ok ? (incumplenMes.length ? `Turnos de ${mesSel} guardados, con ${incumplenMes.length} advertencia(s) de reglas` : `Turnos de ${mesSel} guardados`) : "No se pudo guardar. Revisa que el script de Google esté actualizado (versión 6).", ok ? "ok" : "error");
   }
 
   const fmt = (iso) => `${iso.slice(8)}/${iso.slice(5, 7)}`;
@@ -4284,9 +4283,9 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
       </div>
 
       {incumplenMes.length > 0 ? (
-        <div className="rounded-xl bg-red-50 border border-red-200 px-4 py-2.5 text-xs text-red-700 flex items-start gap-2">
+        <div className="rounded-xl bg-amber-50 border border-amber-300 px-4 py-2.5 text-xs text-amber-900 flex items-start gap-2">
           <AlertTriangle size={14} className="shrink-0 mt-0.5" />
-          <span>{incumplenMes.length} persona(s) no cumplen las reglas en días que todavía se pueden cambiar: {incumplenMes.slice(0, 5).map(f => `${nombreCompleto(f.c)} (${[f.bloqSeg ? `llega a 7 días seguidos el ${fmt(f.bloqSeg)}` : "", f.bloqDom ? `${f.domingos} domingos` : ""].filter(Boolean).join(" y ")})`).join(", ")}{incumplenMes.length > 5 ? "…" : ""}. Presiona “Generar mes” o corrígelo a mano; no se puede guardar hasta corregirlo.</span>
+          <span><strong>Advertencia:</strong> {incumplenMes.length} persona(s) no cumplen las reglas en días que todavía se pueden cambiar: {incumplenMes.slice(0, 5).map(f => `${nombreCompleto(f.c)} (${[f.bloqSeg ? `llega a 7 días seguidos el ${fmt(f.bloqSeg)}` : "", f.bloqDom ? `${f.domingos} domingos` : ""].filter(Boolean).join(" y ")})`).join(", ")}{incumplenMes.length > 5 ? "…" : ""}. Puedes guardar igual y seguir ajustando; “Generar mes” lo corrige solo.</span>
         </div>
       ) : sinAsignarMes.length > 0 ? (
         <div className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-2.5 text-xs text-amber-800">
@@ -4536,7 +4535,7 @@ function PantallaProgramacion({ colaboradores, programacion, cargando, saveAgreg
                       return (
                         <tr key={c.id} className="hover:bg-slate-50/60">
                           <td className={`sticky left-0 z-10 border-r border-b border-slate-100 px-3 py-1 ${f.cumple && !f.soloReal ? "bg-white" : f.cumple ? "bg-rose-50" : "bg-red-50"}`}
-                            title={!f.cumple ? "No cumple en días que se pueden cambiar: no deja guardar" : f.soloReal ? "Superó las reglas por la asistencia real (ya pasó)" : undefined}>
+                            title={!f.cumple ? "No cumple en días que todavía se pueden cambiar (advertencia)" : f.soloReal ? "Superó las reglas por la asistencia real (ya pasó)" : undefined}>
                             <p className={`text-xs font-medium truncate max-w-[210px] ${f.cumple && !f.soloReal ? "text-slate-900" : "text-red-700"}`}>{nombreCompleto(c)}</p>
                             {c.fechaIngreso && c.fechaIngreso.slice(0, 7) === mesSel && <p className="text-[10px] text-sky-600">Ingresa el {fmt(c.fechaIngreso)}</p>}
                             {movidos.has(String(c.id)) && <p className="text-[10px] text-violet-600">Pasó a {movidos.get(String(c.id)).a} desde el {fmt(movidos.get(String(c.id)).desde)}</p>}
