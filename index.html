@@ -4653,6 +4653,13 @@ function seccionDePersona(c) {
   return "Sin línea";
 }
 
+// Los extras de cada línea se asignan a un cargo: Movilizador en Túnel Cámara, Operario de Packing en el resto.
+function cargoDeExtras(seccion) {
+  if (seccion === "Túnel Cámara") return "Movilizador";
+  if (seccion === "Jefaturas") return null;
+  return "Operario de Packing";
+}
+
 function PantallaDotacion({ colaboradores }) {
   const [turno, setTurno] = useState("T1");
   const [mes, setMes] = useState(today().slice(0, 7));
@@ -4726,9 +4733,11 @@ function PantallaDotacion({ colaboradores }) {
   const resumen = useMemo(() => {
     const cols = secciones.map(sc => sc.nombre);
     const req = {}, app = {};
-    secciones.forEach(sc => sc.lineas.filter(l => l.activa).forEach(l => l.cargos.forEach(cg => {
-      req[cg.rol] = req[cg.rol] || {}; req[cg.rol][sc.nombre] = (req[cg.rol][sc.nombre] || 0) + cg.req;
-    })));
+    secciones.forEach(sc => sc.lineas.filter(l => l.activa).forEach(l => {
+      l.cargos.forEach(cg => { req[cg.rol] = req[cg.rol] || {}; req[cg.rol][sc.nombre] = (req[cg.rol][sc.nombre] || 0) + cg.req; });
+      const ce = cargoDeExtras(sc.nombre);
+      if (ce && l.extras > 0) { req[ce] = req[ce] || {}; req[ce][sc.nombre] = (req[ce][sc.nombre] || 0) + l.extras; }
+    }));
     let hayOtras = false;
     colaboradores.filter(c => !ESTADOS_INACTIVOS.includes(c.estadoJefe) && c.turnoActual === turno && c.rol !== "Jefe de Producción").forEach(c => {
       let sec = seccionDePersona(c);
@@ -4801,7 +4810,8 @@ function PantallaDotacion({ colaboradores }) {
         gente.forEach(c => { const rol = c.rol || "—"; appRol[rol] = (appRol[rol] || 0) + 1; });
         const reqRol = {};
         lineas.filter(l => l.activa).forEach(l => l.cargos.forEach(cg => { reqRol[cg.rol] = (reqRol[cg.rol] || 0) + cg.req; }));
-        const roles = Array.from(new Set([...lineas.flatMap(l => l.cargos.map(c => c.rol)), ...Object.keys(appRol)])).sort(ordenRol);
+        const cargoExt = cargoDeExtras(sec.nombre);
+        const roles = Array.from(new Set([...lineas.flatMap(l => l.cargos.map(c => c.rol)), ...Object.keys(appRol), ...(cargoExt && lineas.some(l => l.extras > 0) ? [cargoExt] : [])])).sort(ordenRol);
 
         const rs = r; // fila total sección
         r++;
@@ -4839,36 +4849,32 @@ function PantallaDotacion({ colaboradores }) {
         // Detalle por cargo de la sección
         lvl(r, 1);
         put(r, 0, "", est.sub); put(r, 1, "Por cargo", est.sub); put(r, 2, `Detalle por cargo · ${sec.nombre}`, est.sub);
-        put(r, 3, "", est.sub); put(r, 4, "Requerido (líneas activas)", est.sub); put(r, 5, "", est.sub); put(r, 6, "", est.sub);
+        put(r, 3, "", est.sub); put(r, 4, "Requerido (líneas activas)", est.sub); put(r, 5, "Extras", est.sub); put(r, 6, "Dotación total", est.sub);
         put(r, 7, "Hoy en la app", est.sub); put(r, 8, "Préstamo (+/−)", est.sub); put(r, 9, "Con préstamo", est.sub); put(r, 10, "Diferencia", est.sub); put(r, 11, "Estado", est.sub);
         r++;
         const filasCargo = [];
+        const extFor = filasLinea.map(fl => `IF(UPPER(${A("D", fl)})="SI",${A("F", fl)},0)`).join("+");
         const rC = `$C$${iniLineas + 1}:$C$${finLineas + 1}`, rG = `$G$${iniLineas + 1}:$G$${finLineas + 1}`;
         roles.forEach(rol => {
-          const vr = reqRol[rol] || 0, va = appRol[rol] || 0;
+          const vr0 = reqRol[rol] || 0, va = appRol[rol] || 0;
+          const esExt = rol === cargoExt;
+          const ve = esExt ? vExt : 0, vr = vr0 + ve;
           lvl(r, 1);
           put(r, 0, sec.nombre, est.pc); put(r, 1, "Por cargo", est.pc);
           put(r, 2, rol, est.pc); put(r, 3, "", est.pc);
-          put(r, 4, vr, est.pc, `SUMIF(${rC},${A("C", r)},${rG})`);
-          put(r, 5, "", est.pc); put(r, 6, "", est.pc);
+          put(r, 4, vr0, est.pc, `SUMIF(${rC},${A("C", r)},${rG})`);
+          put(r, 5, ve, est.pc, esExt ? extFor : undefined);
+          put(r, 6, vr, est.pc, `${A("E", r)}+${A("F", r)}`);
           put(r, 7, va, est.pc);
           put(r, 8, 0, est.editable);
           put(r, 9, va, est.pc, `${A("H", r)}+${A("I", r)}`);
-          put(r, 10, va - vr, est.pc, `${A("J", r)}-${A("E", r)}`);
+          put(r, 10, va - vr, est.pc, `${A("J", r)}-${A("G", r)}`);
           put(r, 11, estado(va - vr), est.pc, fEstado(A("K", r)));
           filasCargo.push(r);
           const ct = cargosTurno[t.key][rol] = cargosTurno[t.key][rol] || { req: 0, app: 0 };
-          ct.req += vr; ct.app += va;
+          ct.req += vr0; ct.ext = (ct.ext || 0) + ve; ct.app += va;
           r++;
         });
-        // Extras de la sección (no tienen cargo fijo)
-        const extFor = filasLinea.map(fl => `IF(UPPER(${A("D", fl)})="SI",${A("F", fl)},0)`).join("+");
-        lvl(r, 1);
-        put(r, 0, sec.nombre, est.pc); put(r, 1, "Extras", est.pc);
-        put(r, 2, "Extras de la sección (cualquier cargo)", est.pc); put(r, 3, "", est.pc);
-        put(r, 4, vExt, est.pc, extFor);
-        for (let c = 5; c < NC; c++) put(r, c, "", est.pc);
-        r++;
 
         // Total sección (arriba)
         const reqFor = filasLinea.map(fl => `IF(UPPER(${A("D", fl)})="SI",${A("E", fl)},0)`).join("+");
@@ -4959,60 +4965,46 @@ function PantallaDotacion({ colaboradores }) {
     put(rt, 6, estado(sum("app") - sum("tot")), est.total, fEstado(`F${rt + 1}`));
     put(rt, 7, "", est.total);
 
-    // Cargo × turno
+    // Cargo × turno (4 columnas por turno: requerido, extras, en la app, diferencia)
     let r = rt + 3;
-    put(r - 1, 0, "Detalle por cargo y turno (requerido de líneas activas + extras; en la app incluye préstamos)", est.sub);
+    put(r - 1, 0, "Detalle por cargo y turno (líneas activas; extras como Operario de Packing, en Túnel Cámara como Movilizador; en la app incluye préstamos)", est.sub);
     const encC = ["Cargo"];
-    TURNOS.forEach(t => encC.push(`${t.label} · Requerido`, `${t.label} · En la app`, `${t.label} · Diferencia`));
-    encC.push("Total · Requerido", "Total · En la app", "Total · Diferencia");
+    [...TURNOS.map(t => t.label), "Total"].forEach(n => encC.push(`${n} · Requerido`, `${n} · Extras`, `${n} · En la app`, `${n} · Diferencia`));
     encC.forEach((h, c) => put(r, c, h, est.enc));
     r++;
     const rolesAll = Array.from(new Set(TURNOS.flatMap(t => Object.keys(cargosTurno[t.key] || {})))).sort(ordenRol);
     const ini = r;
     const col = (n) => XLSX.utils.encode_col(n);
+    const W = 4;
     rolesAll.forEach(rol => {
       put(r, 0, rol, est.pc);
-      let tr = 0, ta = 0;
+      let tr = 0, te = 0, ta = 0;
       TURNOS.forEach((t, k) => {
-        const h = `'${t.label}'!`, v = cargosTurno[t.key][rol] || { req: 0, app: 0 };
-        tr += v.req; ta += v.app;
-        const c0 = 1 + k * 3;
-        put(r, c0, v.req, est.pc, `SUMIFS(${h}E:E,${h}B:B,"Por cargo",${h}C:C,$A${r + 1})`);
-        put(r, c0 + 1, v.app, est.pc, `SUMIFS(${h}J:J,${h}B:B,"Por cargo",${h}C:C,$A${r + 1})`);
-        put(r, c0 + 2, v.app - v.req, est.pc, `${col(c0 + 1)}${r + 1}-${col(c0)}${r + 1}`);
+        const h = `'${t.label}'!`, v = cargosTurno[t.key][rol] || { req: 0, ext: 0, app: 0 };
+        const ve = v.ext || 0;
+        tr += v.req; te += ve; ta += v.app;
+        const c0 = 1 + k * W;
+        const sumifs = (cc) => `SUMIFS(${h}${cc}:${cc},${h}B:B,"Por cargo",${h}C:C,$A${r + 1})`;
+        put(r, c0, v.req, est.pc, sumifs("E"));
+        put(r, c0 + 1, ve, est.pc, sumifs("F"));
+        put(r, c0 + 2, v.app, est.pc, sumifs("J"));
+        put(r, c0 + 3, v.app - v.req - ve, est.pc, `${col(c0 + 2)}${r + 1}-${col(c0)}${r + 1}-${col(c0 + 1)}${r + 1}`);
       });
-      const c0 = 1 + TURNOS.length * 3;
-      const refs = (off) => TURNOS.map((_, k) => `${col(1 + k * 3 + off)}${r + 1}`).join("+");
+      const c0 = 1 + TURNOS.length * W;
+      const refs = (off) => TURNOS.map((_, k) => `${col(1 + k * W + off)}${r + 1}`).join("+");
       put(r, c0, tr, est.pc, refs(0));
-      put(r, c0 + 1, ta, est.pc, refs(1));
-      put(r, c0 + 2, ta - tr, est.pc, `${col(c0 + 1)}${r + 1}-${col(c0)}${r + 1}`);
+      put(r, c0 + 1, te, est.pc, refs(1));
+      put(r, c0 + 2, ta, est.pc, refs(2));
+      put(r, c0 + 3, ta - tr - te, est.pc, `${col(c0 + 2)}${r + 1}-${col(c0)}${r + 1}-${col(c0 + 1)}${r + 1}`);
       r++;
     });
-    // Extras (no tienen cargo fijo): requerido = extras de líneas activas; en la app no se cuentan aparte
-    {
-      put(r, 0, "Extras (cualquier cargo)", est.sub);
-      let te = 0;
-      TURNOS.forEach((t, k) => {
-        const h = `'${t.label}'!`, v = totalesTurno[k].ext;
-        te += v;
-        const c0 = 1 + k * 3;
-        put(r, c0, v, est.sub, `SUMIFS(${h}E:E,${h}B:B,"Extras")`);
-        put(r, c0 + 1, 0, est.sub);
-        put(r, c0 + 2, -v, est.sub, `${col(c0 + 1)}${r + 1}-${col(c0)}${r + 1}`);
-      });
-      const c0 = 1 + TURNOS.length * 3;
-      put(r, c0, te, est.sub, TURNOS.map((_, k) => `${col(1 + k * 3)}${r + 1}`).join("+"));
-      put(r, c0 + 1, 0, est.sub, TURNOS.map((_, k) => `${col(2 + k * 3)}${r + 1}`).join("+"));
-      put(r, c0 + 2, -te, est.sub, `${col(c0 + 1)}${r + 1}-${col(c0)}${r + 1}`);
-      r++;
-    }
-    const nCols = 1 + (TURNOS.length + 1) * 3;
-    put(r, 0, "TOTAL CARGOS + EXTRAS", est.total);
+    const nCols = 1 + (TURNOS.length + 1) * W;
+    put(r, 0, "TOTAL CARGOS (con extras)", est.total);
     for (let c = 1; c < nCols; c++) {
       let v = 0; for (let rr = ini; rr < r; rr++) v += ws[E({ r: rr, c })]?.v || 0;
       put(r, c, v, est.total, `SUM(${col(c)}${ini + 1}:${col(c)}${r})`);
     }
-    put(r + 2, 0, "Nota: “Hoy en la app” cuenta a las personas activas de cada sección según su cargo (no se asignan por línea). Los extras no tienen cargo fijo: van en su propia fila y suman al total, así el total coincide con la dotación de la primera tabla. Diferencia negativa = personas que faltan.", est.nota);
+    put(r + 2, 0, "Nota: “Hoy en la app” cuenta a las personas activas de cada sección según su cargo (no se asignan por línea). Los extras se suman como Operario de Packing, y en Túnel Cámara como Movilizador; el total coincide con la dotación de la primera tabla. Diferencia negativa = personas que faltan.", est.nota);
     ws["!ref"] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: r + 2, c: nCols - 1 } });
     ws["!cols"] = [{ wch: 34 }, ...Array.from({ length: nCols - 1 }, () => ({ wch: 13 }))];
     ws["!rows"] = [{ hpt: 22 }, {}, {}, { hpt: 32 }];
@@ -5147,7 +5139,7 @@ function PantallaDotacion({ colaboradores }) {
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-slate-100">
           <div>
             <p className="text-sm font-semibold text-slate-900">Resumen por cargo y sección · {turno}</p>
-            <p className="text-[11px] text-slate-500">Solo cuenta las líneas activas. Los extras se reparten por línea, no por cargo, por eso no aparecen aquí.</p>
+            <p className="text-[11px] text-slate-500">Solo cuenta las líneas activas. El requerido incluye los extras: como Operario de Packing, y en Túnel Cámara como Movilizador.</p>
           </div>
           <div className="flex bg-slate-100 rounded-lg p-0.5 gap-0.5">
             {[["req", "Requerido"], ["app", "Hoy en la app"], ["dif", "Diferencia"]].map(([k, l]) => (
