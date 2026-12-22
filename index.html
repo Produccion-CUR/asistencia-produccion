@@ -4749,16 +4749,25 @@ function PantallaDotacion({ colaboradores }) {
     const bordes = { top: borde, bottom: borde, left: borde, right: borde };
     const est = {
       titulo: { font: { bold: true, sz: 14 } },
-      nota: { font: { italic: true, color: { rgb: "595959" } } },
+      nota: { font: { italic: true, color: { rgb: "595959" } }, alignment: { wrapText: true, vertical: "top" } },
       enc: { font: { bold: true, color: { rgb: "FFFFFF" } }, fill: { fgColor: { rgb: "3F3F9F" } }, alignment: { horizontal: "center", vertical: "center", wrapText: true }, border: bordes },
-      sec: { font: { bold: true }, fill: { fgColor: { rgb: "E7E6F7" } }, border: bordes },
-      linea: { border: bordes },
+      sec: { font: { bold: true, sz: 12 }, fill: { fgColor: { rgb: "C9C7EE" } }, border: bordes },
+      lin: { font: { bold: true }, fill: { fgColor: { rgb: "EDEDF8" } }, border: bordes },
+      cargo: { font: { color: { rgb: "404040" } }, border: bordes },
+      gris: { font: { color: { rgb: "8C8C8C" } }, alignment: { horizontal: "center" }, border: bordes },
       editable: { fill: { fgColor: { rgb: "FFF2CC" } }, font: { bold: true }, alignment: { horizontal: "center" }, border: bordes },
+      sub: { font: { bold: true, color: { rgb: "3F3F9F" } }, fill: { fgColor: { rgb: "F3F3F3" } }, border: bordes },
+      pc: { border: bordes },
       total: { font: { bold: true, color: { rgb: "FFFFFF" } }, fill: { fgColor: { rgb: "404040" } }, border: bordes },
     };
+    const estado = (d) => d >= 0 ? (d > 0 ? `Sobran ${d}` : "Cumple") : `Faltan ${-d}`;
+    const fEstado = (ref) => `IF(${ref}>0,"Sobran "&${ref},IF(${ref}=0,"Cumple","Faltan "&-${ref}))`;
+    const ordenRol = (x, y) => { const ix = ROLES.indexOf(x), iy = ROLES.indexOf(y); return (ix < 0 ? 999 : ix) - (iy < 0 ? 999 : iy) || x.localeCompare(y); };
     const libro = XLSX.utils.book_new();
     const totalesTurno = [];
+    const cargosTurno = {}; // turno -> {rol: {req, app}}
     const defs = [{ nombre: "Jefaturas", lineas: ["Producción (jefaturas)"] }, ...SECCIONES_TURNO];
+    const NC = 12; // columnas A..L
 
     TURNOS.forEach(t => {
       const inact = inactivasTurno[t.key] || {};
@@ -4768,88 +4777,214 @@ function PantallaDotacion({ colaboradores }) {
         if (s) cell.s = s;
         ws[E({ r, c })] = cell;
       };
-      put(0, 0, `Dotación por línea · ${etiquetaTurno(t, colaboradores)} · ${mes}`, est.titulo);
-      put(1, 0, "Columna “Activa”: escribe SI o NO para activar o desactivar cada línea. También puedes cambiar los Extras (celdas amarillas). Los totales y la diferencia se recalculan solos.", est.nota);
-      const enc = ["Sección", "Línea", "Activa (SI/NO)", "Requerido por día", "Extras", "Dotación total", "Hoy en la app", "Diferencia (app − dotación)", "Estado"];
+      const filaVacia = (r, s, desde = 0) => { for (let c = desde; c < NC; c++) if (!ws[E({ r, c })]) put(r, c, "", s); };
+      const A = (col, fila) => `${col}${fila + 1}`;
+      cargosTurno[t.key] = {};
+      put(0, 0, `Dotación por línea y cargo · ${etiquetaTurno(t, colaboradores)} · ${mes}`, est.titulo);
+      put(1, 0, "Columna “Activa”: escribe SI o NO en la fila de cada línea para activarla o desactivarla. Cambia los Extras en las celdas amarillas. Bajo cada línea ves sus cargos, y al final de cada sección el detalle por cargo. Para mover gente entre secciones usa la columna “Préstamo” (amarilla) del detalle por cargo: +N en la sección que recibe y −N en la que presta (ej.: +8 Operario de Packing en Selección y −8 en Envasado). Al final de la hoja, “Control de préstamos” te avisa si lo prestado y lo recibido no cuadran. Todo se recalcula solo.", est.nota);
+      const enc = ["Sección", "Línea", "Cargo", "Activa (SI/NO)", "Requerido por día", "Extras", "Dotación total", "Hoy en la app", "Préstamo (+ recibe / − presta)", "Con préstamo", "Diferencia (con préstamo − dotación)", "Estado"];
       enc.forEach((h, c) => put(3, c, h, est.enc));
       let r = 4;
       const filasSec = [];
+      const personasTurno = colaboradores.filter(c => !ESTADOS_INACTIVOS.includes(c.estadoJefe) && c.turnoActual === t.key && c.rol !== "Jefe de Producción");
       defs.forEach(sec => {
         const lineas = sec.lineas.map(linea => {
           const def = DOTACION_REQUERIDA.find(l => l.linea === linea);
-          const req = (def?.cargos || []).reduce((a, cg) => a + (cg[t.key] || 0), 0);
-          return { linea, req, extras: extraDe(linea), activa: !inact[linea] };
+          const cargos = (def?.cargos || []).map(cg => ({ rol: cg.rol, req: cg[t.key] || 0 })).filter(cg => cg.req > 0);
+          return { linea, cargos, req: cargos.reduce((a, c) => a + c.req, 0), extras: extraDe(linea), activa: !inact[linea] };
         }).filter(l => l.req > 0);
         if (!lineas.length) return;
-        const actual = colaboradores.filter(c => !ESTADOS_INACTIVOS.includes(c.estadoJefe) && c.turnoActual === t.key && c.rol !== "Jefe de Producción" && seccionDePersona(c) === sec.nombre).length;
-        const rs = r, r1 = r + 1, r2 = r + lineas.length; // filas de líneas: r1..r2 (base 0)
-        const A = (col, fila) => `${col}${fila + 1}`;
-        const rango = (col) => `${A(col, r1)}:${A(col, r2)}`;
+        const gente = personasTurno.filter(c => seccionDePersona(c) === sec.nombre);
+        const appRol = {};
+        gente.forEach(c => { const rol = c.rol || "—"; appRol[rol] = (appRol[rol] || 0) + 1; });
+        const reqRol = {};
+        lineas.filter(l => l.activa).forEach(l => l.cargos.forEach(cg => { reqRol[cg.rol] = (reqRol[cg.rol] || 0) + cg.req; }));
+        const roles = Array.from(new Set([...lineas.flatMap(l => l.cargos.map(c => c.rol)), ...Object.keys(appRol)])).sort(ordenRol);
+
+        const rs = r; // fila total sección
+        r++;
+        const filasLinea = [];
+        const iniLineas = r;
+        lineas.forEach(l => {
+          const fl = r;
+          filasLinea.push(fl);
+          put(fl, 0, "", est.lin);
+          put(fl, 1, l.linea, est.lin);
+          put(fl, 2, `${l.cargos.length} cargos`, est.lin);
+          put(fl, 3, l.activa ? "SI" : "NO", est.editable);
+          put(fl, 4, l.req, est.lin);
+          put(fl, 5, l.extras, est.editable);
+          put(fl, 6, l.activa ? l.req + l.extras : 0, est.lin, `IF(UPPER(${A("D", fl)})="SI",${A("E", fl)}+${A("F", fl)},0)`);
+          filaVacia(fl, est.lin);
+          r++;
+          l.cargos.forEach(cg => {
+            put(r, 0, "", est.cargo); put(r, 1, "", est.cargo);
+            put(r, 2, cg.rol, est.cargo);
+            put(r, 3, l.activa ? "SI" : "NO", est.gris, `UPPER(${A("D", fl)})`);
+            put(r, 4, cg.req, est.cargo);
+            put(r, 5, "", est.cargo);
+            put(r, 6, l.activa ? cg.req : 0, est.cargo, `IF(UPPER(${A("D", fl)})="SI",${A("E", r)},0)`);
+            filaVacia(r, est.cargo);
+            r++;
+          });
+        });
+        const finLineas = r - 1;
         const act = lineas.filter(l => l.activa);
-        const vReq = act.reduce((a, l) => a + l.req, 0), vExt = act.reduce((a, l) => a + l.extras, 0), vTot = vReq + vExt;
+        const vReq = act.reduce((a, l) => a + l.req, 0), vExt = act.reduce((a, l) => a + l.extras, 0), vTot = vReq + vExt, vApp = gente.length;
+
+        // Detalle por cargo de la sección
+        put(r, 0, "", est.sub); put(r, 1, "Por cargo", est.sub); put(r, 2, `Detalle por cargo · ${sec.nombre}`, est.sub);
+        put(r, 3, "", est.sub); put(r, 4, "Requerido (líneas activas)", est.sub); put(r, 5, "", est.sub); put(r, 6, "", est.sub);
+        put(r, 7, "Hoy en la app", est.sub); put(r, 8, "Préstamo (+/−)", est.sub); put(r, 9, "Con préstamo", est.sub); put(r, 10, "Diferencia", est.sub); put(r, 11, "Estado", est.sub);
+        r++;
+        const filasCargo = [];
+        const rC = `$C$${iniLineas + 1}:$C$${finLineas + 1}`, rG = `$G$${iniLineas + 1}:$G$${finLineas + 1}`;
+        roles.forEach(rol => {
+          const vr = reqRol[rol] || 0, va = appRol[rol] || 0;
+          put(r, 0, sec.nombre, est.pc); put(r, 1, "Por cargo", est.pc);
+          put(r, 2, rol, est.pc); put(r, 3, "", est.pc);
+          put(r, 4, vr, est.pc, `SUMIF(${rC},${A("C", r)},${rG})`);
+          put(r, 5, "", est.pc); put(r, 6, "", est.pc);
+          put(r, 7, va, est.pc);
+          put(r, 8, 0, est.editable);
+          put(r, 9, va, est.pc, `${A("H", r)}+${A("I", r)}`);
+          put(r, 10, va - vr, est.pc, `${A("J", r)}-${A("E", r)}`);
+          put(r, 11, estado(va - vr), est.pc, fEstado(A("K", r)));
+          filasCargo.push(r);
+          const ct = cargosTurno[t.key][rol] = cargosTurno[t.key][rol] || { req: 0, app: 0 };
+          ct.req += vr; ct.app += va;
+          r++;
+        });
+        // Extras de la sección (no tienen cargo fijo)
+        const extFor = filasLinea.map(fl => `IF(UPPER(${A("D", fl)})="SI",${A("F", fl)},0)`).join("+");
+        put(r, 0, sec.nombre, est.pc); put(r, 1, "Extras", est.pc);
+        put(r, 2, "Extras de la sección (cualquier cargo)", est.pc); put(r, 3, "", est.pc);
+        put(r, 4, vExt, est.pc, extFor);
+        for (let c = 5; c < NC; c++) put(r, c, "", est.pc);
+        r++;
+
+        // Total sección (arriba)
+        const reqFor = filasLinea.map(fl => `IF(UPPER(${A("D", fl)})="SI",${A("E", fl)},0)`).join("+");
         put(rs, 0, sec.nombre, est.sec);
         put(rs, 1, "TOTAL SECCIÓN", est.sec);
-        put(rs, 2, `${act.length} de ${lineas.length} activas`, est.sec, `COUNTIF(${rango("C")},"SI")&" de ${lineas.length} activas"`);
-        put(rs, 3, vReq, est.sec, `SUMPRODUCT((UPPER(${rango("C")})="SI")*${rango("D")})`);
-        put(rs, 4, vExt, est.sec, `SUMPRODUCT((UPPER(${rango("C")})="SI")*${rango("E")})`);
-        put(rs, 5, vTot, est.sec, `SUM(${rango("F")})`);
-        put(rs, 6, actual, est.sec);
-        put(rs, 7, actual - vTot, est.sec, `${A("G", rs)}-${A("F", rs)}`);
-        put(rs, 8, actual - vTot >= 0 ? "Cumple" : `Faltan ${vTot - actual}`, est.sec, `IF(${A("H", rs)}>=0,"Cumple","Faltan "&-${A("H", rs)})`);
-        lineas.forEach((l, k) => {
-          const fr = r1 + k;
-          put(fr, 0, "", est.linea);
-          put(fr, 1, l.linea, est.linea);
-          put(fr, 2, l.activa ? "SI" : "NO", est.editable);
-          put(fr, 3, l.req, est.linea);
-          put(fr, 4, l.extras, est.editable);
-          put(fr, 5, l.activa ? l.req + l.extras : 0, est.linea, `IF(UPPER(${A("C", fr)})="SI",${A("D", fr)}+${A("E", fr)},0)`);
-          put(fr, 6, "", est.linea); put(fr, 7, "", est.linea); put(fr, 8, "", est.linea);
-        });
-        filasSec.push({ rs, vReq, vExt, vTot, actual });
-        r = r2 + 2;
+        put(rs, 2, `${gente.length} personas en la app`, est.sec);
+        put(rs, 3, `${act.length} de ${lineas.length}`, est.sec, filasLinea.map(fl => `IF(UPPER(${A("D", fl)})="SI",1,0)`).join("+") + `&" de ${lineas.length}"`);
+        put(rs, 4, vReq, est.sec, reqFor);
+        put(rs, 5, vExt, est.sec, extFor);
+        put(rs, 6, vTot, est.sec, filasLinea.map(fl => A("G", fl)).join("+"));
+        put(rs, 7, vApp, est.sec);
+        put(rs, 8, 0, est.sec, filasCargo.length ? `SUM(${A("I", filasCargo[0])}:${A("I", filasCargo[filasCargo.length - 1])})` : "0");
+        put(rs, 9, vApp, est.sec, `${A("H", rs)}+${A("I", rs)}`);
+        put(rs, 10, vApp - vTot, est.sec, `${A("J", rs)}-${A("G", rs)}`);
+        put(rs, 11, estado(vApp - vTot), est.sec, fEstado(A("K", rs)));
+        filasSec.push({ rs, vReq, vExt, vTot, vApp });
+        r++; // fila en blanco entre secciones
       });
-      // Total del turno
       const suma = (col) => filasSec.map(x => `${col}${x.rs + 1}`).join("+");
-      const T = { req: filasSec.reduce((a, x) => a + x.vReq, 0), ext: filasSec.reduce((a, x) => a + x.vExt, 0), tot: filasSec.reduce((a, x) => a + x.vTot, 0), app: filasSec.reduce((a, x) => a + x.actual, 0) };
-      put(r, 0, `TOTAL ${t.label}`, est.total); put(r, 1, "", est.total); put(r, 2, "", est.total);
-      put(r, 3, T.req, est.total, suma("D"));
-      put(r, 4, T.ext, est.total, suma("E"));
-      put(r, 5, T.tot, est.total, suma("F"));
-      put(r, 6, T.app, est.total, suma("G"));
-      put(r, 7, T.app - T.tot, est.total, `G${r + 1}-F${r + 1}`);
-      put(r, 8, T.app - T.tot >= 0 ? "Cumple" : `Faltan ${T.tot - T.app}`, est.total, `IF(H${r + 1}>=0,"Cumple","Faltan "&-H${r + 1})`);
+      const T = { req: filasSec.reduce((a, x) => a + x.vReq, 0), ext: filasSec.reduce((a, x) => a + x.vExt, 0), tot: filasSec.reduce((a, x) => a + x.vTot, 0), app: filasSec.reduce((a, x) => a + x.vApp, 0) };
+      put(r, 0, `TOTAL ${t.label}`, est.total); put(r, 1, "", est.total); put(r, 2, "", est.total); put(r, 3, "", est.total);
+      put(r, 4, T.req, est.total, suma("E"));
+      put(r, 5, T.ext, est.total, suma("F"));
+      put(r, 6, T.tot, est.total, suma("G"));
+      put(r, 7, T.app, est.total, suma("H"));
+      put(r, 8, 0, est.total, suma("I"));
+      put(r, 9, T.app, est.total, suma("J"));
+      put(r, 10, T.app - T.tot, est.total, `J${r + 1}-G${r + 1}`);
+      put(r, 11, estado(T.app - T.tot), est.total, fEstado(`K${r + 1}`));
       totalesTurno.push({ t, fila: r + 1, ...T });
-      ws["!ref"] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r, c: 8 } });
-      ws["!cols"] = [{ wch: 20 }, { wch: 30 }, { wch: 15 }, { wch: 12 }, { wch: 9 }, { wch: 13 }, { wch: 13 }, { wch: 15 }, { wch: 13 }];
-      ws["!rows"] = [{ hpt: 22 }, { hpt: 16 }, {}, { hpt: 32 }];
-      ws["!merges"] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 8 } }, { s: { r: 1, c: 0 }, e: { r: 1, c: 8 } }];
+      // Control de préstamos: por cargo, lo prestado y lo recibido deben sumar 0
+      r += 2;
+      put(r, 0, "Control de préstamos", est.sub); for (let c = 1; c < NC; c++) put(r, c, "", est.sub);
+      put(r, 2, "Cargo", est.sub); put(r, 4, "Recibido", est.sub); put(r, 5, "Prestado", est.sub); put(r, 6, "Neto", est.sub); put(r, 7, "Control", est.sub);
+      r++;
+      const rolesCtl = Object.keys(cargosTurno[t.key]).sort(ordenRol);
+      const iniCtl = r;
+      rolesCtl.forEach(rol => {
+        put(r, 0, "", est.pc); put(r, 1, "Control", est.pc); put(r, 2, rol, est.pc); put(r, 3, "", est.pc);
+        put(r, 4, 0, est.pc, `SUMIFS(I:I,B:B,"Por cargo",C:C,${A("C", r)},I:I,">0")`);
+        put(r, 5, 0, est.pc, `-SUMIFS(I:I,B:B,"Por cargo",C:C,${A("C", r)},I:I,"<0")`);
+        put(r, 6, 0, est.pc, `${A("E", r)}-${A("F", r)}`);
+        put(r, 7, "Cuadra", est.pc, `IF(${A("G", r)}=0,"Cuadra",IF(${A("G", r)}>0,"Recibes "&${A("G", r)}&" más de lo que prestas","Prestas "&-${A("G", r)}&" más de lo que recibes"))`);
+        for (let c = 8; c < NC; c++) put(r, c, "", est.pc);
+        r++;
+      });
+      put(r, 0, "", est.total); put(r, 1, "", est.total); put(r, 2, "Préstamos del turno", est.total); put(r, 3, "", est.total);
+      put(r, 4, 0, est.total, `SUM(E${iniCtl + 1}:E${r})`); put(r, 5, 0, est.total, `SUM(F${iniCtl + 1}:F${r})`);
+      put(r, 6, 0, est.total, `SUM(G${iniCtl + 1}:G${r})`);
+      put(r, 7, "Todo cuadra", est.total, `IF(COUNTIF(H${iniCtl + 1}:H${r},"Cuadra")=${rolesCtl.length},"Todo cuadra","Revisa: hay cargos que no cuadran")`);
+      for (let c = 8; c < NC; c++) put(r, c, "", est.total);
+      totalesTurno[totalesTurno.length - 1].filaCtl = r + 1;
+      ws["!ref"] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r, c: NC - 1 } });
+      ws["!cols"] = [{ wch: 18 }, { wch: 26 }, { wch: 34 }, { wch: 12 }, { wch: 14 }, { wch: 8 }, { wch: 12 }, { wch: 12 }, { wch: 14 }, { wch: 12 }, { wch: 16 }, { wch: 13 }];
+      ws["!rows"] = [{ hpt: 22 }, { hpt: 58 }, {}, { hpt: 44 }];
+      ws["!merges"] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: NC - 1 } }, { s: { r: 1, c: 0 }, e: { r: 1, c: NC - 1 } }];
+      ws["!freeze"] = { xSplit: 0, ySplit: 4 };
+      ws["!views"] = [{ state: "frozen", ySplit: 4, topLeftCell: "A5" }];
       XLSX.utils.book_append_sheet(libro, ws, t.label);
     });
 
-    // Resumen de los 3 turnos (se actualiza con lo que cambies en cada hoja)
+    // Resumen de los 3 turnos: totales + detalle por cargo (se actualiza con lo que cambies en cada hoja)
     const ws = {};
     const put = (r, c, v, s, f) => { const cell = f ? { t: typeof v === "string" ? "s" : "n", v, f } : (typeof v === "number" ? { t: "n", v } : { t: "s", v: v ?? "" }); if (s) cell.s = s; ws[E({ r, c })] = cell; };
-    put(0, 0, `Dotación por línea · resumen de los 3 turnos · ${mes}`, est.titulo);
-    put(1, 0, "Cada fila toma el total de la hoja de su turno. Si activas o desactivas líneas allá, este resumen cambia solo.", est.nota);
-    ["Turno", "Requerido por día", "Extras", "Dotación total", "Hoy en la app", "Diferencia (app − dotación)", "Estado"].forEach((h, c) => put(3, c, h, est.enc));
+    put(0, 0, `Dotación por línea y cargo · resumen de los 3 turnos · ${mes}`, est.titulo);
+    put(1, 0, "Todo se toma de las hojas T1, T2 y T3. Si activas o desactivas líneas allá, este resumen cambia solo.", est.nota);
+    ["Turno", "Requerido por día", "Extras", "Dotación total", "Hoy en la app", "Diferencia (con préstamos − dotación)", "Estado", "Préstamos"].forEach((h, c) => put(3, c, h, est.enc));
     totalesTurno.forEach((x, k) => {
       const r = 4 + k, h = `'${x.t.label}'!`;
-      put(r, 0, etiquetaTurno(x.t, colaboradores), est.linea);
-      put(r, 1, x.req, est.linea, `${h}D${x.fila}`);
-      put(r, 2, x.ext, est.linea, `${h}E${x.fila}`);
-      put(r, 3, x.tot, est.linea, `${h}F${x.fila}`);
-      put(r, 4, x.app, est.linea, `${h}G${x.fila}`);
-      put(r, 5, x.app - x.tot, est.linea, `${h}H${x.fila}`);
-      put(r, 6, x.app - x.tot >= 0 ? "Cumple" : `Faltan ${x.tot - x.app}`, est.linea, `${h}I${x.fila}`);
+      put(r, 0, etiquetaTurno(x.t, colaboradores), est.pc);
+      put(r, 1, x.req, est.pc, `${h}E${x.fila}`);
+      put(r, 2, x.ext, est.pc, `${h}F${x.fila}`);
+      put(r, 3, x.tot, est.pc, `${h}G${x.fila}`);
+      put(r, 4, x.app, est.pc, `${h}H${x.fila}`);
+      put(r, 5, x.app - x.tot, est.pc, `${h}K${x.fila}`);
+      put(r, 6, estado(x.app - x.tot), est.pc, `${h}L${x.fila}`);
+      put(r, 7, "Todo cuadra", est.pc, `${h}H${x.filaCtl}`);
     });
-    const rt = 4 + totalesTurno.length, sum = (k) => totalesTurno.reduce((a, x) => a + x[k], 0);
+    let rt = 4 + totalesTurno.length;
+    const sum = (k) => totalesTurno.reduce((a, x) => a + x[k], 0);
     put(rt, 0, "TOTAL PLANTA", est.total);
     ["B", "C", "D", "E", "F"].forEach((col, c) => put(rt, c + 1, [sum("req"), sum("ext"), sum("tot"), sum("app"), sum("app") - sum("tot")][c], est.total, `SUM(${col}5:${col}${rt})`));
-    put(rt, 6, sum("app") - sum("tot") >= 0 ? "Cumple" : `Faltan ${sum("tot") - sum("app")}`, est.total, `IF(F${rt + 1}>=0,"Cumple","Faltan "&-F${rt + 1})`);
-    put(rt + 2, 0, "Nota: “Hoy en la app” cuenta a las personas activas de cada sección (no se asignan por línea). Diferencia negativa = personas que faltan para cumplir la dotación con extras.", est.nota);
-    ws["!ref"] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: rt + 2, c: 6 } });
-    ws["!cols"] = [{ wch: 40 }, { wch: 14 }, { wch: 9 }, { wch: 13 }, { wch: 13 }, { wch: 16 }, { wch: 13 }];
+    put(rt, 6, estado(sum("app") - sum("tot")), est.total, fEstado(`F${rt + 1}`));
+    put(rt, 7, "", est.total);
+
+    // Cargo × turno
+    let r = rt + 3;
+    put(r - 1, 0, "Detalle por cargo y turno (requerido de líneas activas sin extras; en la app incluye préstamos)", est.sub);
+    const encC = ["Cargo"];
+    TURNOS.forEach(t => encC.push(`${t.label} · Requerido`, `${t.label} · En la app`, `${t.label} · Diferencia`));
+    encC.push("Total · Requerido", "Total · En la app", "Total · Diferencia");
+    encC.forEach((h, c) => put(r, c, h, est.enc));
+    r++;
+    const rolesAll = Array.from(new Set(TURNOS.flatMap(t => Object.keys(cargosTurno[t.key] || {})))).sort(ordenRol);
+    const ini = r;
+    const col = (n) => XLSX.utils.encode_col(n);
+    rolesAll.forEach(rol => {
+      put(r, 0, rol, est.pc);
+      let tr = 0, ta = 0;
+      TURNOS.forEach((t, k) => {
+        const h = `'${t.label}'!`, v = cargosTurno[t.key][rol] || { req: 0, app: 0 };
+        tr += v.req; ta += v.app;
+        const c0 = 1 + k * 3;
+        put(r, c0, v.req, est.pc, `SUMIFS(${h}E:E,${h}B:B,"Por cargo",${h}C:C,$A${r + 1})`);
+        put(r, c0 + 1, v.app, est.pc, `SUMIFS(${h}J:J,${h}B:B,"Por cargo",${h}C:C,$A${r + 1})`);
+        put(r, c0 + 2, v.app - v.req, est.pc, `${col(c0 + 1)}${r + 1}-${col(c0)}${r + 1}`);
+      });
+      const c0 = 1 + TURNOS.length * 3;
+      const refs = (off) => TURNOS.map((_, k) => `${col(1 + k * 3 + off)}${r + 1}`).join("+");
+      put(r, c0, tr, est.pc, refs(0));
+      put(r, c0 + 1, ta, est.pc, refs(1));
+      put(r, c0 + 2, ta - tr, est.pc, `${col(c0 + 1)}${r + 1}-${col(c0)}${r + 1}`);
+      r++;
+    });
+    const nCols = 1 + (TURNOS.length + 1) * 3;
+    put(r, 0, "TOTAL CARGOS", est.total);
+    for (let c = 1; c < nCols; c++) {
+      let v = 0; for (let rr = ini; rr < r; rr++) v += ws[E({ r: rr, c })]?.v || 0;
+      put(r, c, v, est.total, `SUM(${col(c)}${ini + 1}:${col(c)}${r})`);
+    }
+    put(r + 2, 0, "Nota: “Hoy en la app” cuenta a las personas activas de cada sección según su cargo (no se asignan por línea). Los extras no tienen cargo fijo: se ven aparte en cada hoja. Diferencia negativa = personas que faltan.", est.nota);
+    ws["!ref"] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: r + 2, c: nCols - 1 } });
+    ws["!cols"] = [{ wch: 34 }, ...Array.from({ length: nCols - 1 }, () => ({ wch: 13 }))];
     ws["!rows"] = [{ hpt: 22 }, {}, {}, { hpt: 32 }];
     XLSX.utils.book_append_sheet(libro, ws, "Resumen 3 turnos");
     libro.SheetNames = ["Resumen 3 turnos", ...libro.SheetNames.filter(n => n !== "Resumen 3 turnos")];
