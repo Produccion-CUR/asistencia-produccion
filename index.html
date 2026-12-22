@@ -4744,23 +4744,117 @@ function PantallaDotacion({ colaboradores }) {
 
   function descargarExcel() {
     if (typeof XLSX === "undefined") { alert("No se pudo cargar el generador de Excel."); return; }
-    const enc = ["Sección", "Línea", "Requerido por día", "Extras", "Dotación total", "Mínimo lun–sáb (1 libre)", "Cubre lun–sáb", `Puestos que cubre cada domingo (máx. ${maxDomingosMes(nDom)}/mes, ${nDom} dom.)`, "Extras para cubrir todo", "Actual en la app (sección)"];
-    const filas = [];
-    secciones.forEach(sec => {
-      filas.push([sec.nombre, "TOTAL SECCIÓN", sec.req, sec.extras, sec.total, "", "", sec.domCubre, sec.extrasTodo, sec.actual]);
-      sec.lineas.forEach(l => filas.push(l.activa ? [sec.nombre, l.linea, l.req, l.extras, l.total, l.minSemana, l.cubreSemana ? "Sí" : "No", l.domCubre, l.extrasTodo, ""] : [sec.nombre, `${l.linea} (inactiva)`, "", "", "", "", "", "", "", ""]));
-    });
-    filas.push(["TOTAL", "", tot.req, tot.extras, tot.total, "", "", tot.domCubre, tot.extrasTodo, tot.actual]);
-    const hoja = XLSX.utils.aoa_to_sheet([enc, ...filas]);
-    hoja["!cols"] = [{ wch: 20 }, { wch: 28 }, { wch: 12 }, { wch: 8 }, { wch: 13 }, { wch: 18 }, { wch: 13 }, { wch: 26 }, { wch: 16 }, { wch: 18 }];
+    const E = XLSX.utils.encode_cell;
+    const borde = { style: "thin", color: { rgb: "D9D9D9" } };
+    const bordes = { top: borde, bottom: borde, left: borde, right: borde };
+    const est = {
+      titulo: { font: { bold: true, sz: 14 } },
+      nota: { font: { italic: true, color: { rgb: "595959" } } },
+      enc: { font: { bold: true, color: { rgb: "FFFFFF" } }, fill: { fgColor: { rgb: "3F3F9F" } }, alignment: { horizontal: "center", vertical: "center", wrapText: true }, border: bordes },
+      sec: { font: { bold: true }, fill: { fgColor: { rgb: "E7E6F7" } }, border: bordes },
+      linea: { border: bordes },
+      editable: { fill: { fgColor: { rgb: "FFF2CC" } }, font: { bold: true }, alignment: { horizontal: "center" }, border: bordes },
+      total: { font: { bold: true, color: { rgb: "FFFFFF" } }, fill: { fgColor: { rgb: "404040" } }, border: bordes },
+    };
     const libro = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(libro, hoja, `Dotación ${turno}`);
-    const celda = (m, rol, col) => (m[rol] && m[rol][col]) || 0;
-    const filasRes = resumen.roles.map(rol => [rol, ...resumen.columnas.map(c => celda(resumen.req, rol, c)), ...resumen.columnas.map(c => celda(resumen.app, rol, c))]);
-    const hojaRes = XLSX.utils.aoa_to_sheet([["Cargo", ...resumen.columnas.map(c => `Requerido · ${c}`), ...resumen.columnas.map(c => `En la app · ${c}`)], ...filasRes]);
-    hojaRes["!cols"] = [{ wch: 26 }, ...resumen.columnas.flatMap(() => [{ wch: 18 }]), ...resumen.columnas.map(() => ({ wch: 18 }))];
-    XLSX.utils.book_append_sheet(libro, hojaRes, "Resumen cargo y sección");
-    XLSX.writeFile(libro, `dotacion_${turno}_${mes}.xlsx`);
+    const totalesTurno = [];
+    const defs = [{ nombre: "Jefaturas", lineas: ["Producción (jefaturas)"] }, ...SECCIONES_TURNO];
+
+    TURNOS.forEach(t => {
+      const inact = inactivasTurno[t.key] || {};
+      const ws = {};
+      const put = (r, c, v, s, f) => {
+        const cell = f ? { t: typeof v === "string" ? "s" : "n", v, f } : (typeof v === "number" ? { t: "n", v } : { t: "s", v: v ?? "" });
+        if (s) cell.s = s;
+        ws[E({ r, c })] = cell;
+      };
+      put(0, 0, `Dotación por línea · ${etiquetaTurno(t, colaboradores)} · ${mes}`, est.titulo);
+      put(1, 0, "Columna “Activa”: escribe SI o NO para activar o desactivar cada línea. También puedes cambiar los Extras (celdas amarillas). Los totales y la diferencia se recalculan solos.", est.nota);
+      const enc = ["Sección", "Línea", "Activa (SI/NO)", "Requerido por día", "Extras", "Dotación total", "Hoy en la app", "Diferencia (app − dotación)", "Estado"];
+      enc.forEach((h, c) => put(3, c, h, est.enc));
+      let r = 4;
+      const filasSec = [];
+      defs.forEach(sec => {
+        const lineas = sec.lineas.map(linea => {
+          const def = DOTACION_REQUERIDA.find(l => l.linea === linea);
+          const req = (def?.cargos || []).reduce((a, cg) => a + (cg[t.key] || 0), 0);
+          return { linea, req, extras: extraDe(linea), activa: !inact[linea] };
+        }).filter(l => l.req > 0);
+        if (!lineas.length) return;
+        const actual = colaboradores.filter(c => !ESTADOS_INACTIVOS.includes(c.estadoJefe) && c.turnoActual === t.key && c.rol !== "Jefe de Producción" && seccionDePersona(c) === sec.nombre).length;
+        const rs = r, r1 = r + 1, r2 = r + lineas.length; // filas de líneas: r1..r2 (base 0)
+        const A = (col, fila) => `${col}${fila + 1}`;
+        const rango = (col) => `${A(col, r1)}:${A(col, r2)}`;
+        const act = lineas.filter(l => l.activa);
+        const vReq = act.reduce((a, l) => a + l.req, 0), vExt = act.reduce((a, l) => a + l.extras, 0), vTot = vReq + vExt;
+        put(rs, 0, sec.nombre, est.sec);
+        put(rs, 1, "TOTAL SECCIÓN", est.sec);
+        put(rs, 2, `${act.length} de ${lineas.length} activas`, est.sec, `COUNTIF(${rango("C")},"SI")&" de ${lineas.length} activas"`);
+        put(rs, 3, vReq, est.sec, `SUMPRODUCT((UPPER(${rango("C")})="SI")*${rango("D")})`);
+        put(rs, 4, vExt, est.sec, `SUMPRODUCT((UPPER(${rango("C")})="SI")*${rango("E")})`);
+        put(rs, 5, vTot, est.sec, `SUM(${rango("F")})`);
+        put(rs, 6, actual, est.sec);
+        put(rs, 7, actual - vTot, est.sec, `${A("G", rs)}-${A("F", rs)}`);
+        put(rs, 8, actual - vTot >= 0 ? "Cumple" : `Faltan ${vTot - actual}`, est.sec, `IF(${A("H", rs)}>=0,"Cumple","Faltan "&-${A("H", rs)})`);
+        lineas.forEach((l, k) => {
+          const fr = r1 + k;
+          put(fr, 0, "", est.linea);
+          put(fr, 1, l.linea, est.linea);
+          put(fr, 2, l.activa ? "SI" : "NO", est.editable);
+          put(fr, 3, l.req, est.linea);
+          put(fr, 4, l.extras, est.editable);
+          put(fr, 5, l.activa ? l.req + l.extras : 0, est.linea, `IF(UPPER(${A("C", fr)})="SI",${A("D", fr)}+${A("E", fr)},0)`);
+          put(fr, 6, "", est.linea); put(fr, 7, "", est.linea); put(fr, 8, "", est.linea);
+        });
+        filasSec.push({ rs, vReq, vExt, vTot, actual });
+        r = r2 + 2;
+      });
+      // Total del turno
+      const suma = (col) => filasSec.map(x => `${col}${x.rs + 1}`).join("+");
+      const T = { req: filasSec.reduce((a, x) => a + x.vReq, 0), ext: filasSec.reduce((a, x) => a + x.vExt, 0), tot: filasSec.reduce((a, x) => a + x.vTot, 0), app: filasSec.reduce((a, x) => a + x.actual, 0) };
+      put(r, 0, `TOTAL ${t.label}`, est.total); put(r, 1, "", est.total); put(r, 2, "", est.total);
+      put(r, 3, T.req, est.total, suma("D"));
+      put(r, 4, T.ext, est.total, suma("E"));
+      put(r, 5, T.tot, est.total, suma("F"));
+      put(r, 6, T.app, est.total, suma("G"));
+      put(r, 7, T.app - T.tot, est.total, `G${r + 1}-F${r + 1}`);
+      put(r, 8, T.app - T.tot >= 0 ? "Cumple" : `Faltan ${T.tot - T.app}`, est.total, `IF(H${r + 1}>=0,"Cumple","Faltan "&-H${r + 1})`);
+      totalesTurno.push({ t, fila: r + 1, ...T });
+      ws["!ref"] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r, c: 8 } });
+      ws["!cols"] = [{ wch: 20 }, { wch: 30 }, { wch: 15 }, { wch: 12 }, { wch: 9 }, { wch: 13 }, { wch: 13 }, { wch: 15 }, { wch: 13 }];
+      ws["!rows"] = [{ hpt: 22 }, { hpt: 16 }, {}, { hpt: 32 }];
+      ws["!merges"] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 8 } }, { s: { r: 1, c: 0 }, e: { r: 1, c: 8 } }];
+      XLSX.utils.book_append_sheet(libro, ws, t.label);
+    });
+
+    // Resumen de los 3 turnos (se actualiza con lo que cambies en cada hoja)
+    const ws = {};
+    const put = (r, c, v, s, f) => { const cell = f ? { t: typeof v === "string" ? "s" : "n", v, f } : (typeof v === "number" ? { t: "n", v } : { t: "s", v: v ?? "" }); if (s) cell.s = s; ws[E({ r, c })] = cell; };
+    put(0, 0, `Dotación por línea · resumen de los 3 turnos · ${mes}`, est.titulo);
+    put(1, 0, "Cada fila toma el total de la hoja de su turno. Si activas o desactivas líneas allá, este resumen cambia solo.", est.nota);
+    ["Turno", "Requerido por día", "Extras", "Dotación total", "Hoy en la app", "Diferencia (app − dotación)", "Estado"].forEach((h, c) => put(3, c, h, est.enc));
+    totalesTurno.forEach((x, k) => {
+      const r = 4 + k, h = `'${x.t.label}'!`;
+      put(r, 0, etiquetaTurno(x.t, colaboradores), est.linea);
+      put(r, 1, x.req, est.linea, `${h}D${x.fila}`);
+      put(r, 2, x.ext, est.linea, `${h}E${x.fila}`);
+      put(r, 3, x.tot, est.linea, `${h}F${x.fila}`);
+      put(r, 4, x.app, est.linea, `${h}G${x.fila}`);
+      put(r, 5, x.app - x.tot, est.linea, `${h}H${x.fila}`);
+      put(r, 6, x.app - x.tot >= 0 ? "Cumple" : `Faltan ${x.tot - x.app}`, est.linea, `${h}I${x.fila}`);
+    });
+    const rt = 4 + totalesTurno.length, sum = (k) => totalesTurno.reduce((a, x) => a + x[k], 0);
+    put(rt, 0, "TOTAL PLANTA", est.total);
+    ["B", "C", "D", "E", "F"].forEach((col, c) => put(rt, c + 1, [sum("req"), sum("ext"), sum("tot"), sum("app"), sum("app") - sum("tot")][c], est.total, `SUM(${col}5:${col}${rt})`));
+    put(rt, 6, sum("app") - sum("tot") >= 0 ? "Cumple" : `Faltan ${sum("tot") - sum("app")}`, est.total, `IF(F${rt + 1}>=0,"Cumple","Faltan "&-F${rt + 1})`);
+    put(rt + 2, 0, "Nota: “Hoy en la app” cuenta a las personas activas de cada sección (no se asignan por línea). Diferencia negativa = personas que faltan para cumplir la dotación con extras.", est.nota);
+    ws["!ref"] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: rt + 2, c: 6 } });
+    ws["!cols"] = [{ wch: 40 }, { wch: 14 }, { wch: 9 }, { wch: 13 }, { wch: 13 }, { wch: 16 }, { wch: 13 }];
+    ws["!rows"] = [{ hpt: 22 }, {}, {}, { hpt: 32 }];
+    XLSX.utils.book_append_sheet(libro, ws, "Resumen 3 turnos");
+    libro.SheetNames = ["Resumen 3 turnos", ...libro.SheetNames.filter(n => n !== "Resumen 3 turnos")];
+    libro.Workbook = { ...(libro.Workbook || {}), CalcPr: { fullCalcOnLoad: true } };
+    XLSX.writeFile(libro, `dotacion_por_linea_${mes}.xlsx`);
   }
 
   const pctDom = tot.req ? Math.round((tot.domCubre / tot.req) * 100) : 0;
