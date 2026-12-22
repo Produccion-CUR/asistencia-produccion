@@ -4777,11 +4777,13 @@ function PantallaDotacion({ colaboradores }) {
         if (s) cell.s = s;
         ws[E({ r, c })] = cell;
       };
+      const niveles = {};
+      const lvl = (r, n) => { niveles[r] = n; };
       const filaVacia = (r, s, desde = 0) => { for (let c = desde; c < NC; c++) if (!ws[E({ r, c })]) put(r, c, "", s); };
       const A = (col, fila) => `${col}${fila + 1}`;
       cargosTurno[t.key] = {};
       put(0, 0, `Dotación por línea y cargo · ${etiquetaTurno(t, colaboradores)} · ${mes}`, est.titulo);
-      put(1, 0, "Columna “Activa”: escribe SI o NO en la fila de cada línea para activarla o desactivarla. Cambia los Extras en las celdas amarillas. Bajo cada línea ves sus cargos, y al final de cada sección el detalle por cargo. Para mover gente entre secciones usa la columna “Préstamo” (amarilla) del detalle por cargo: +N en la sección que recibe y −N en la que presta (ej.: +8 Operario de Packing en Selección y −8 en Envasado). Al final de la hoja, “Control de préstamos” te avisa si lo prestado y lo recibido no cuadran. Todo se recalcula solo.", est.nota);
+      put(1, 0, "Columna “Activa”: escribe SI o NO en la fila de cada línea para activarla o desactivarla. Cambia los Extras en las celdas amarillas. Bajo cada línea ves sus cargos, y al final de cada sección el detalle por cargo. Para mover gente entre secciones usa la columna “Préstamo” (amarilla) del detalle por cargo: +N en la sección que recibe y −N en la que presta (ej.: +8 Operario de Packing en Selección y −8 en Envasado). Al final de la hoja, “Control de préstamos” te avisa si lo prestado y lo recibido no cuadran. Agrupar: usa los botones 1-2-3 o los +/− del margen izquierdo (1 = solo totales de sección, 2 = líneas y detalle por cargo, 3 = todo). Todo se recalcula solo.", est.nota);
       const enc = ["Sección", "Línea", "Cargo", "Activa (SI/NO)", "Requerido por día", "Extras", "Dotación total", "Hoy en la app", "Préstamo (+ recibe / − presta)", "Con préstamo", "Diferencia (con préstamo − dotación)", "Estado"];
       enc.forEach((h, c) => put(3, c, h, est.enc));
       let r = 4;
@@ -4808,6 +4810,7 @@ function PantallaDotacion({ colaboradores }) {
         lineas.forEach(l => {
           const fl = r;
           filasLinea.push(fl);
+          lvl(fl, 1);
           put(fl, 0, "", est.lin);
           put(fl, 1, l.linea, est.lin);
           put(fl, 2, `${l.cargos.length} cargos`, est.lin);
@@ -4818,6 +4821,7 @@ function PantallaDotacion({ colaboradores }) {
           filaVacia(fl, est.lin);
           r++;
           l.cargos.forEach(cg => {
+            lvl(r, 2);
             put(r, 0, "", est.cargo); put(r, 1, "", est.cargo);
             put(r, 2, cg.rol, est.cargo);
             put(r, 3, l.activa ? "SI" : "NO", est.gris, `UPPER(${A("D", fl)})`);
@@ -4833,6 +4837,7 @@ function PantallaDotacion({ colaboradores }) {
         const vReq = act.reduce((a, l) => a + l.req, 0), vExt = act.reduce((a, l) => a + l.extras, 0), vTot = vReq + vExt, vApp = gente.length;
 
         // Detalle por cargo de la sección
+        lvl(r, 1);
         put(r, 0, "", est.sub); put(r, 1, "Por cargo", est.sub); put(r, 2, `Detalle por cargo · ${sec.nombre}`, est.sub);
         put(r, 3, "", est.sub); put(r, 4, "Requerido (líneas activas)", est.sub); put(r, 5, "", est.sub); put(r, 6, "", est.sub);
         put(r, 7, "Hoy en la app", est.sub); put(r, 8, "Préstamo (+/−)", est.sub); put(r, 9, "Con préstamo", est.sub); put(r, 10, "Diferencia", est.sub); put(r, 11, "Estado", est.sub);
@@ -4841,6 +4846,7 @@ function PantallaDotacion({ colaboradores }) {
         const rC = `$C$${iniLineas + 1}:$C$${finLineas + 1}`, rG = `$G$${iniLineas + 1}:$G$${finLineas + 1}`;
         roles.forEach(rol => {
           const vr = reqRol[rol] || 0, va = appRol[rol] || 0;
+          lvl(r, 1);
           put(r, 0, sec.nombre, est.pc); put(r, 1, "Por cargo", est.pc);
           put(r, 2, rol, est.pc); put(r, 3, "", est.pc);
           put(r, 4, vr, est.pc, `SUMIF(${rC},${A("C", r)},${rG})`);
@@ -4857,6 +4863,7 @@ function PantallaDotacion({ colaboradores }) {
         });
         // Extras de la sección (no tienen cargo fijo)
         const extFor = filasLinea.map(fl => `IF(UPPER(${A("D", fl)})="SI",${A("F", fl)},0)`).join("+");
+        lvl(r, 1);
         put(r, 0, sec.nombre, est.pc); put(r, 1, "Extras", est.pc);
         put(r, 2, "Extras de la sección (cualquier cargo)", est.pc); put(r, 3, "", est.pc);
         put(r, 4, vExt, est.pc, extFor);
@@ -4900,6 +4907,7 @@ function PantallaDotacion({ colaboradores }) {
       const rolesCtl = Object.keys(cargosTurno[t.key]).sort(ordenRol);
       const iniCtl = r;
       rolesCtl.forEach(rol => {
+        lvl(r, 1);
         put(r, 0, "", est.pc); put(r, 1, "Control", est.pc); put(r, 2, rol, est.pc); put(r, 3, "", est.pc);
         put(r, 4, 0, est.pc, `SUMIFS(I:I,B:B,"Por cargo",C:C,${A("C", r)},I:I,">0")`);
         put(r, 5, 0, est.pc, `-SUMIFS(I:I,B:B,"Por cargo",C:C,${A("C", r)},I:I,"<0")`);
@@ -4916,7 +4924,11 @@ function PantallaDotacion({ colaboradores }) {
       totalesTurno[totalesTurno.length - 1].filaCtl = r + 1;
       ws["!ref"] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r, c: NC - 1 } });
       ws["!cols"] = [{ wch: 18 }, { wch: 26 }, { wch: 34 }, { wch: 12 }, { wch: 14 }, { wch: 8 }, { wch: 12 }, { wch: 12 }, { wch: 14 }, { wch: 12 }, { wch: 16 }, { wch: 13 }];
-      ws["!rows"] = [{ hpt: 22 }, { hpt: 58 }, {}, { hpt: 44 }];
+      const filasEst = [{ hpt: 22 }, { hpt: 58 }, {}, { hpt: 44 }];
+      Object.entries(niveles).forEach(([fr, n]) => { filasEst[+fr] = { ...(filasEst[+fr] || {}), level: n }; });
+      for (let k = 0; k < filasEst.length; k++) if (!filasEst[k]) filasEst[k] = {};
+      ws["!rows"] = filasEst;
+      ws["!outline"] = { above: true }; // el total de cada sección queda arriba de su grupo
       ws["!merges"] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: NC - 1 } }, { s: { r: 1, c: 0 }, e: { r: 1, c: NC - 1 } }];
       ws["!freeze"] = { xSplit: 0, ySplit: 4 };
       ws["!views"] = [{ state: "frozen", ySplit: 4, topLeftCell: "A5" }];
@@ -4949,7 +4961,7 @@ function PantallaDotacion({ colaboradores }) {
 
     // Cargo × turno
     let r = rt + 3;
-    put(r - 1, 0, "Detalle por cargo y turno (requerido de líneas activas sin extras; en la app incluye préstamos)", est.sub);
+    put(r - 1, 0, "Detalle por cargo y turno (requerido de líneas activas + extras; en la app incluye préstamos)", est.sub);
     const encC = ["Cargo"];
     TURNOS.forEach(t => encC.push(`${t.label} · Requerido`, `${t.label} · En la app`, `${t.label} · Diferencia`));
     encC.push("Total · Requerido", "Total · En la app", "Total · Diferencia");
@@ -4976,13 +4988,31 @@ function PantallaDotacion({ colaboradores }) {
       put(r, c0 + 2, ta - tr, est.pc, `${col(c0 + 1)}${r + 1}-${col(c0)}${r + 1}`);
       r++;
     });
+    // Extras (no tienen cargo fijo): requerido = extras de líneas activas; en la app no se cuentan aparte
+    {
+      put(r, 0, "Extras (cualquier cargo)", est.sub);
+      let te = 0;
+      TURNOS.forEach((t, k) => {
+        const h = `'${t.label}'!`, v = totalesTurno[k].ext;
+        te += v;
+        const c0 = 1 + k * 3;
+        put(r, c0, v, est.sub, `SUMIFS(${h}E:E,${h}B:B,"Extras")`);
+        put(r, c0 + 1, 0, est.sub);
+        put(r, c0 + 2, -v, est.sub, `${col(c0 + 1)}${r + 1}-${col(c0)}${r + 1}`);
+      });
+      const c0 = 1 + TURNOS.length * 3;
+      put(r, c0, te, est.sub, TURNOS.map((_, k) => `${col(1 + k * 3)}${r + 1}`).join("+"));
+      put(r, c0 + 1, 0, est.sub, TURNOS.map((_, k) => `${col(2 + k * 3)}${r + 1}`).join("+"));
+      put(r, c0 + 2, -te, est.sub, `${col(c0 + 1)}${r + 1}-${col(c0)}${r + 1}`);
+      r++;
+    }
     const nCols = 1 + (TURNOS.length + 1) * 3;
-    put(r, 0, "TOTAL CARGOS", est.total);
+    put(r, 0, "TOTAL CARGOS + EXTRAS", est.total);
     for (let c = 1; c < nCols; c++) {
       let v = 0; for (let rr = ini; rr < r; rr++) v += ws[E({ r: rr, c })]?.v || 0;
       put(r, c, v, est.total, `SUM(${col(c)}${ini + 1}:${col(c)}${r})`);
     }
-    put(r + 2, 0, "Nota: “Hoy en la app” cuenta a las personas activas de cada sección según su cargo (no se asignan por línea). Los extras no tienen cargo fijo: se ven aparte en cada hoja. Diferencia negativa = personas que faltan.", est.nota);
+    put(r + 2, 0, "Nota: “Hoy en la app” cuenta a las personas activas de cada sección según su cargo (no se asignan por línea). Los extras no tienen cargo fijo: van en su propia fila y suman al total, así el total coincide con la dotación de la primera tabla. Diferencia negativa = personas que faltan.", est.nota);
     ws["!ref"] = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: r + 2, c: nCols - 1 } });
     ws["!cols"] = [{ wch: 34 }, ...Array.from({ length: nCols - 1 }, () => ({ wch: 13 }))];
     ws["!rows"] = [{ hpt: 22 }, {}, {}, { hpt: 32 }];
